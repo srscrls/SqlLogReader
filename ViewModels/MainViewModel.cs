@@ -7,36 +7,110 @@ using System.Windows.Data;
 
 namespace SqlLogReader.ViewModels;
 
-public partial class CommandRow(LogCommand command) : ObservableObject
-{
-    public LogCommand Command { get; } = command;
-    public LogRecord Row => Command.Row;
-    public string Sql => Row.CommandSql ?? Row.Details ?? "Unavailable";
-    [ObservableProperty] private bool isExpanded;
-}
-
 public partial class MainViewModel : ObservableObject
 {
     private readonly ITransactionLogReader reader;
     public LogFilterViewModel ReadFilter { get; } = new();
     public LogFilterViewModel GridFilter { get; } = new();
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(ActiveFilter)), NotifyPropertyChangedFor(nameof(GridMode))]
+    private bool sqlMode;
+    public bool GridMode { get => !SqlMode; set => SqlMode = !value; }
+    public LogFilterViewModel ActiveFilter => SqlMode ? ReadFilter : GridFilter;
+    private string? appliedSql;
+    public string FilterSummary => $"Grid: {GridFilter.Summary}   ·   SQL: {appliedSql ?? ReadFilter.Summary}" +
+        (appliedSql != null && appliedSql != ReadFilter.Summary ? " (changes pending)" : "");
+
     [ObservableProperty] private ListCollectionView rows = new(Array.Empty<LogRecord>());
-    [ObservableProperty] private ListCollectionView commands = new(Array.Empty<CommandRow>());
+    [ObservableProperty] private ListCollectionView commands = new(Array.Empty<LogCommand>());
     [ObservableProperty] private string visibleCount = "0 of 0";
     [ObservableProperty] private int selectedView;
-    partial void OnSelectedViewChanged(int value) => UpdateCount();
+    [ObservableProperty] private LogCommand? selectedCommand;
+    [ObservableProperty] private bool changedOnly;
+    [ObservableProperty] private bool relatedOnly;
+    [ObservableProperty] private string gridError = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(UseBackup))] private int sourceIndex;
+    public bool UseBackup => SourceIndex == 1;
+    private HashSet<string>? relatedLsns;
+
+    public IEnumerable<DecodedValue> Comparison =>
+        SelectedCommand?.Row.Values.Where(v => !ChangedOnly || v.Changed) ?? [];
+
+    partial void OnChangedOnlyChanged(bool value) => OnPropertyChanged(nameof(Comparison));
+    partial void OnSelectedCommandChanged(LogCommand? value)
+    {
+        OnPropertyChanged(nameof(Comparison));
+        UpdateNavigation();
+    }
+
+    partial void OnSelectedViewChanged(int value)
+    {
+        if (value == 0 && RelatedOnly) ShowAll();
+        UpdateCount();
+    }
 
     private void UpdateCount()
     {
         var view = SelectedView == 1 ? Rows : Commands;
         VisibleCount = $"{view.Count:N0} of {((Array)view.SourceCollection).Length:N0}";
+        OnPropertyChanged(nameof(CommandHeader));
+        OnPropertyChanged(nameof(LogHeader));
+        UpdateNavigation();
     }
-    [ObservableProperty] private string gridError = "";
+
+    public string CommandHeader => $"Commands ({Commands.Count:N0})";
+    public string LogHeader => $"{(RelatedOnly ? "Related log entries" : "All log entries")} ({Rows.Count:N0})";
+    public bool CanGoBack => SelectedCommand != null && Commands.IndexOf(SelectedCommand) > 0;
+    public bool CanGoForward
+    {
+        get
+        {
+            int index = SelectedCommand == null ? -1 : Commands.IndexOf(SelectedCommand);
+            return index >= 0 && index + 1 < Commands.Count;
+        }
+    }
+
+    private void UpdateNavigation()
+    {
+        OnPropertyChanged(nameof(CanGoBack));
+        OnPropertyChanged(nameof(CanGoForward));
+    }
+
+    [RelayCommand]
+    private void Navigate(string direction)
+    {
+        if (SelectedCommand == null) return;
+        int index = Commands.IndexOf(SelectedCommand) + (direction == "Next" ? 1 : -1);
+        if (index >= 0 && index < Commands.Count)
+            SelectedCommand = (LogCommand)Commands.GetItemAt(index);
+    }
+
+    [RelayCommand]
+    private void ShowRelated()
+    {
+        if (SelectedCommand == null) return;
+        relatedLsns = SelectedCommand.Entries.Select(r => r.Lsn).ToHashSet();
+        RelatedOnly = true;
+        SelectedView = 1;
+        ApplyGridFilter();
+    }
+
+    [RelayCommand]
+    private void ShowAll()
+    {
+        relatedLsns = null;
+        RelatedOnly = false;
+        ApplyGridFilter();
+    }
 
     public MainViewModel(ITransactionLogReader reader)
     {
         this.reader = reader;
-        GridFilter.PropertyChanged += (_, _) => ApplyGridFilter();
+        GridFilter.PropertyChanged += (_, _) =>
+        {
+            OnPropertyChanged(nameof(FilterSummary));
+            ShowAll();
+        };
+        ReadFilter.PropertyChanged += (_, _) => OnPropertyChanged(nameof(FilterSummary));
     }
 
     private void ApplyGridFilter()
@@ -44,8 +118,9 @@ public partial class MainViewModel : ObservableObject
         try
         {
             var filter = GridFilter.Build();
-            Rows.Filter = item => filter.Matches((LogRecord)item);
-            Commands.Filter = item => filter.Matches(((CommandRow)item).Row);
+            // Related entries include index maintenance even when the grid shows UPDATE only.
+            Rows.Filter = item => relatedLsns?.Contains(((LogRecord)item).Lsn) ?? filter.Matches((LogRecord)item);
+            Commands.Filter = item => filter.Matches(((LogCommand)item).Row);
             GridError = "";
         }
         catch (FormatException ex)
@@ -54,8 +129,10 @@ public partial class MainViewModel : ObservableObject
             Rows.Filter = _ => false;
             Commands.Filter = _ => false;
         }
+        if (SelectedCommand != null && !Commands.Contains(SelectedCommand)) SelectedCommand = null;
         UpdateCount();
     }
+
     [ObservableProperty] private string server = "localhost";
     [ObservableProperty] private string database = "";
     [ObservableProperty] private string backupPath = "";
@@ -76,10 +153,14 @@ public partial class MainViewModel : ObservableObject
         LogFilter filter;
         try { filter = ReadFilter.Build(); }
         catch (FormatException ex) { Status = ex.Message; return; }
+        if (UseBackup && string.IsNullOrWhiteSpace(BackupPath)) { Status = "Enter a SQL Server backup path."; return; }
+        var summary = ReadFilter.Summary;
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        SelectedCommand = null;
         Rows = new(Array.Empty<LogRecord>());
-        Commands = new(Array.Empty<CommandRow>());
-        ApplyGridFilter();
-        string? path = string.IsNullOrWhiteSpace(BackupPath) ? null : BackupPath.Trim();
+        Commands = new(Array.Empty<LogCommand>());
+        ShowAll();
+        string? path = UseBackup ? BackupPath.Trim() : null;
         string source = path == null ? "Live log" : "Log backup";
         Status = path == null ? "Reading transaction log…" : "Reading log backup…";
         try
@@ -94,9 +175,11 @@ public partial class MainViewModel : ObservableObject
             }, token);
             token.ThrowIfCancellationRequested();
             Rows = new(decoded);
-            Commands = new(groups.Select(g => new CommandRow(g)).ToArray());
+            Commands = new(groups);
+            appliedSql = summary;
+            OnPropertyChanged(nameof(FilterSummary));
             ApplyGridFilter();
-            Status = $"{source} · {decoded.Length:N0} entries · {LogSummary.CountTransactionIds(decoded):N0} transaction IDs · {groups.Length:N0} row changes · {groups.Count(g => g.Row.CommandSql != null):N0} reconstructed";
+            Status = $"{source} · {decoded.Length:N0} entries · {LogSummary.CountTransactionIds(decoded):N0} transaction IDs · {groups.Length:N0} row changes · {groups.Count(g => g.Row.CommandSql != null):N0} reconstructed · {timer.Elapsed.TotalSeconds:0.00}s";
         }
         catch (Exception) when (token.IsCancellationRequested)
         {

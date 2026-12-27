@@ -20,6 +20,24 @@ public partial class LogFilterViewModel : ObservableObject
     [ObservableProperty] private string from = "";
     [ObservableProperty] private string until = "";
 
+    public string Summary
+    {
+        get
+        {
+            var parts = new List<string>();
+            if (Operation.Length > 0 && Operation != "All") parts.Add(Operation);
+            if (TransactionStatus != "All") parts.Add(TransactionStatus);
+            if (Username.Length > 0) parts.Add($"user {Username}");
+            if (Table.Length > 0) parts.Add($"table {Table}");
+            if (TransactionId.Length > 0) parts.Add(TransactionId);
+            if (From.Length > 0) parts.Add($"from {From}");
+            if (Until.Length > 0) parts.Add($"until {Until}");
+            if (HideZero) parts.Add("hide ID 0");
+            if (HideSystem) parts.Add("hide system");
+            return parts.Count == 0 ? "All" : string.Join(", ", parts);
+        }
+    }
+
     public LogFilter Build()
     {
         var start = LogFilter.ParseTime(From);

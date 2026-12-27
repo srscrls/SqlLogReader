@@ -35,12 +35,13 @@ public static partial class RowDecoder
         try
         {
             var sql = new InsertSqlBuilder();
-            var details = Parse(bytes, columns, sql);
+            var details = Parse(bytes, columns, sql, out var values);
             var insert = sql.Insert(record.QualifiedTable, restoreIdentity: deleting);
             var delete = sql.Delete(record.QualifiedTable);
             return record with
             {
                 Details = details, DecodeStatus = "Decoded",
+                Values = Compare(columns, deleting ? values : null, deleting ? null : values),
                 CommandSql = deleting ? delete : insert,
                 UndoSql = deleting ? insert : delete
             };
@@ -64,8 +65,12 @@ public static partial class RowDecoder
         if (!valid) throw new InvalidDataException(message);
     }
 
-    private static string Parse(byte[] data, IReadOnlyList<ColumnLayout> columns, InsertSqlBuilder sql)
+    private static DecodedValue[] Compare(IReadOnlyList<ColumnLayout> columns, string[]? before, string[]? after) =>
+        columns.Select((c, i) => new DecodedValue(c.Name, c.Type, before?[i], after?[i])).ToArray();
+
+    private static string Parse(byte[] data, IReadOnlyList<ColumnLayout> columns, InsertSqlBuilder sql, out string[] values)
     {
+        values = new string[columns.Count];
         int Word(int offset)
         {
             Require(offset >= 0 && offset <= data.Length - 2, "Truncated record.");
@@ -139,6 +144,7 @@ public static partial class RowDecoder
                 sql.Add(col, missing ? null : value, span);
                 position += size;
             }
+            values[i] = value;
             output.AppendLine($"{col.Name} ({col.Type}) = {value}");
         }
         Require(position == fixedEnd && stored <= variable && start == data.Length,

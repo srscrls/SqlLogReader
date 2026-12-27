@@ -51,6 +51,9 @@ public class ReaderTests
         Assert.DoesNotContain(sample, r => r.TransactionStatus == "Open");
         Assert.All(transaction, r => Assert.Equal(insert.BeginTime, r.BeginTime));
         var update = transaction.Single(r => r.CommandSql?.Contains("SET [Name] = N'Hari'") == true);
+        var nameChange = Assert.Single(update.Values, v => v.Changed);
+        Assert.Equal("\"Carlos\"", nameChange.Before);
+        Assert.Equal("\"Hari\"", nameChange.After);
         Assert.Contains("SET [Name] = N'Carlos'", update.UndoSql);
         var delete = transaction.Single(r => r.Operation == "LOP_DELETE_ROWS" && r.UndoSql?.Contains("79283, N'Hari'") == true);
         Assert.Contains("DELETE TOP (1)", delete.CommandSql);
@@ -59,6 +62,7 @@ public class ReaderTests
         var reversed = RowDecoder.DecodeSample(tail)[0];
         Assert.Contains("Reconstructed from later DELETE", reversed.Details);
         Assert.Equal(update.CommandSql, reversed.CommandSql);
+        Assert.Equal(update.Values, reversed.Values);
         Assert.Equal(update.UndoSql, reversed.UndoSql);
         var multi = transaction.Single(r => r.Operation == "LOP_MODIFY_COLUMNS" &&
             r.CommandSql?.Contains("SET [Quantity] = 11, [Payload] = 0xABCD") == true);
@@ -266,6 +270,9 @@ public class ReaderTests
         Assert.DoesNotContain(sample, r => r.IsSystemTransaction || r.TransactionId == "0000:00000000");
         var changes = LogCommand.Group(RowDecoder.DecodeSample(sample)).Select(c => c.Row).ToArray();
         Assert.Equal(3, changes.Length);
+        Assert.Equal($"INSERT INTO [dbo].[{name}] ([Tenant], [Qty]) VALUES (7, 2);",
+            new LogCommand(changes[0], [changes[0]]).CompactSql);
+        Assert.Equal(new DecodedValue("Qty", "int", "2", "3"), Assert.Single(changes[1].Values, v => v.Changed));
         var table = changes[0].QualifiedTable;
         const string where = "WHERE [Id] = 101\n  AND [Tenant] = 7;";
         Assert.Equal($"INSERT INTO {table} ([Tenant], [Qty])\nVALUES (7, 2);", changes[0].CommandSql);

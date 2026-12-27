@@ -32,6 +32,13 @@ public sealed record LogRecord(string Lsn, string? TransactionId, string? Operat
     public string? CommandSql { get; init; }
     public string? UndoSql { get; init; }
     public string? Details { get; init; }
+    public IReadOnlyList<DecodedValue> Values { get; init; } = [];
+}
+
+// A missing side of an INSERT/DELETE is null. A database null is displayed as "NULL".
+public sealed record DecodedValue(string Name, string Type, string? Before, string? After)
+{
+    public bool Changed => Before != After;
 }
 
 public sealed record RowModification(int Offset, int Size, byte[] OldBytes, byte[] NewBytes, int? NewOffset = null);

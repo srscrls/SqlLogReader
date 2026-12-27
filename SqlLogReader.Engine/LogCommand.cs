@@ -5,6 +5,22 @@ namespace SqlLogReader.Engine;
 // One physical base-row change, not necessarily one original SQL statement.
 public sealed record LogCommand(LogRecord Row, IReadOnlyList<LogRecord> Entries)
 {
+    public string CompactSql
+    {
+        get
+        {
+            var text = Row.CommandSql ?? Row.Details ?? "Unavailable";
+            // Shorten only the target identifier. Quoted data can itself contain a table name.
+            if (Row.CommandSql != null && Row.QualifiedTable is { } table)
+            {
+                var match = System.Text.RegularExpressions.Regex.Match(table, @"^\[(?:[^\]]|\]\])+\]\.(?=\[(?:[^\]]|\]\])+\]\.\[)");
+                int start = text.IndexOf(table, StringComparison.Ordinal);
+                if (match.Success && start >= 0) text = text.Remove(start, match.Length);
+            }
+            return text.Replace("\n  AND ", " AND ", StringComparison.Ordinal).ReplaceLineEndings(" ");
+        }
+    }
+
     public string Name => Row.Operation switch
     {
         "LOP_INSERT_ROWS" => "INSERT",

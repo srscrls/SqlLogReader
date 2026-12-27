@@ -1,7 +1,7 @@
 <Window x:Class="SqlLogReader.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="SQL Log Reader" Width="1280" Height="840" MinWidth="920" MinHeight="690"
+        Title="SQL Log Reader" Width="1280" Height="780" MinWidth="940" MinHeight="540"
         Background="#F3F6FA" FontSize="14" Foreground="#18324B">
     <Window.Resources>
         <DataTemplate x:Key="Filters">
@@ -49,11 +49,51 @@
                 </UniformGrid>
             </DockPanel>
         </DataTemplate>
+        <BooleanToVisibilityConverter x:Key="VisibleIf"/>
+        <Style TargetType="DataGrid">
+            <Setter Property="IsReadOnly" Value="True"/>
+            <Setter Property="AutoGenerateColumns" Value="False"/>
+            <Setter Property="AlternatingRowBackground" Value="#F3F7FB"/>
+            <Setter Property="HeadersVisibility" Value="Column"/>
+            <Setter Property="GridLinesVisibility" Value="Horizontal"/>
+            <Setter Property="HorizontalGridLinesBrush" Value="#DFE7F0"/>
+            <Setter Property="RowHeight" Value="28"/>
+            <Setter Property="ColumnHeaderHeight" Value="32"/>
+            <Setter Property="SelectionMode" Value="Single"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Background" Value="White"/>
+            <Setter Property="CellStyle">
+                <Setter.Value>
+                    <Style TargetType="DataGridCell">
+                        <Setter Property="VerticalContentAlignment" Value="Center"/>
+                        <Setter Property="Padding" Value="4,0"/>
+                    </Style>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="Cell" TargetType="TextBlock">
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="4,0"/>
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+            <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+        </Style>
+        <Style x:Key="Category" TargetType="TextBlock" BasedOn="{StaticResource Cell}">
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Style.Triggers>
+                <Trigger Property="Text" Value="Committed"><Setter Property="Foreground" Value="#116348"/></Trigger>
+                <Trigger Property="Text" Value="Open"><Setter Property="Foreground" Value="#925B08"/></Trigger>
+                <Trigger Property="Text" Value="Rolled back"><Setter Property="Foreground" Value="#A33D26"/></Trigger>
+                <Trigger Property="Text" Value="INSERT"><Setter Property="Foreground" Value="#116348"/></Trigger>
+                <Trigger Property="Text" Value="UPDATE"><Setter Property="Foreground" Value="#15588A"/></Trigger>
+                <Trigger Property="Text" Value="DELETE"><Setter Property="Foreground" Value="#A33D26"/></Trigger>
+                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=DataGridCell}}" Value="True">
+                    <Setter Property="Foreground" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=DataGridCell}}"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
     </Window.Resources>
-    <DockPanel Margin="20">
+    <DockPanel Margin="14">
         <StackPanel DockPanel.Dock="Top">
-            <TextBlock Text="Transaction log" FontSize="25" FontWeight="SemiBold"/>
-            <Expander Header="Connection and read filters" IsExpanded="True" Margin="0,4,0,0">
             <Grid>
                 <Grid.Style>
                     <Style TargetType="Grid">
@@ -65,13 +105,11 @@
                     </Style>
                 </Grid.Style>
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition/><ColumnDefinition/><ColumnDefinition Width="110"/>
+                    <ColumnDefinition/><ColumnDefinition/><ColumnDefinition Width="150"/><ColumnDefinition Width="90"/>
                 </Grid.ColumnDefinitions>
-                <Grid.RowDefinitions>
-                    <RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/>
-                </Grid.RowDefinitions>
-                <StackPanel Grid.Column="0" Margin="0,0,10,0">
-                    <TextBlock Text="Server"/>
+                <Grid.RowDefinitions><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+                <StackPanel Margin="0,0,10,0">
+                    <TextBlock Text="Server · Windows authentication"/>
                     <TextBox Padding="6" Text="{Binding Server, UpdateSourceTrigger=PropertyChanged}"/>
                 </StackPanel>
                 <StackPanel Grid.Column="1" Margin="0,0,10,0">
@@ -79,164 +117,110 @@
                     <TextBox Padding="6" Text="{Binding Database, UpdateSourceTrigger=PropertyChanged}"/>
                 </StackPanel>
                 <StackPanel Grid.Column="2" Margin="0,0,10,0">
+                    <TextBlock Text="Source"/>
+                    <ComboBox Padding="6" SelectedIndex="{Binding SourceIndex}">
+                        <ComboBoxItem Content="Live log"/>
+                        <ComboBoxItem Content="Backup (.trn)"/>
+                    </ComboBox>
+                </StackPanel>
+                <StackPanel Grid.Column="3">
                     <TextBlock Text="Row limit"/>
                     <TextBox Padding="6" Text="{Binding RowLimit, UpdateSourceTrigger=PropertyChanged}"/>
                 </StackPanel>
-                <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,10,0,0"
-                           Text="Transaction start · yyyy-MM-dd HH:mm:ss.fff · time optional"/>
-                <CheckBox Grid.Row="1" Grid.ColumnSpan="1" Margin="0,12,0,0"
-                          Content="Trust server certificate"
-                          IsChecked="{Binding TrustServerCertificate}"/>
-                <DockPanel Grid.Row="2" Grid.ColumnSpan="3" Margin="0,10,0,0">
-                    <TextBlock VerticalAlignment="Center" Margin="0,0,10,0" Text="Backup (.trn)"/>
-                    <Button DockPanel.Dock="Right" Content="Use live log" Click="ClearBackup" Padding="12,5"/>
-                    <Button DockPanel.Dock="Right" Content="Browse…" Click="BrowseBackup" Padding="12,5" Margin="8,0"/>
-                    <Grid>
-                        <TextBox Padding="6" Text="{Binding BackupPath, UpdateSourceTrigger=PropertyChanged}"/>
-                        <TextBlock Text="SQL Server file path · leave blank for live log" Margin="8,0" VerticalAlignment="Center"
-                                   Foreground="Gray" IsHitTestVisible="False">
-                            <TextBlock.Style>
-                                <Style TargetType="TextBlock">
-                                    <Setter Property="Visibility" Value="Collapsed"/>
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding BackupPath}" Value="">
-                                            <Setter Property="Visibility" Value="Visible"/>
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </TextBlock.Style>
-                        </TextBlock>
-                    </Grid>
-                </DockPanel>
-                <DockPanel Grid.Row="3" Grid.ColumnSpan="3" Margin="0,10,0,0">
-                    <TextBlock Width="108" VerticalAlignment="Center" Text="Read filters" FontWeight="SemiBold"/>
-                    <ContentControl Content="{Binding ReadFilter}" ContentTemplate="{StaticResource Filters}" HorizontalContentAlignment="Stretch"/>
+                <DockPanel Grid.Row="1" Grid.ColumnSpan="4" Margin="0,8,0,0" Visibility="{Binding UseBackup, Converter={StaticResource VisibleIf}}">
+                    <TextBlock VerticalAlignment="Center" Margin="0,0,10,0" Text="Backup path on SQL Server"/>
+                    <Button DockPanel.Dock="Right" Content="Browse…" Click="BrowseBackup" Padding="12,5" Margin="8,0,0,0"/>
+                    <TextBox Padding="6" Text="{Binding BackupPath, UpdateSourceTrigger=PropertyChanged}"/>
                 </DockPanel>
             </Grid>
-            </Expander>
-            <StackPanel Orientation="Horizontal" Margin="0,10">
-                <Button Command="{Binding ReadCommand}" Content="Read log" Padding="18,6" IsDefault="True"
-                        Background="#15588A" Foreground="White"/>
-                <Button Command="{Binding ReadCancelCommand}" Content="Cancel" Padding="14,6" Margin="8,0"/>
-                <TextBlock VerticalAlignment="Center" Text="One command per row change · Current schema · TOP (1) when no primary key is available"/>
-            </StackPanel>
-            <DockPanel Margin="0,0,0,8">
-                <StackPanel Width="108" VerticalAlignment="Center">
-                    <TextBlock Text="Grid filters" FontWeight="SemiBold"/>
-                    <TextBlock Text="{Binding VisibleCount}" FontSize="12"/>
-                </StackPanel>
-                <ContentControl Content="{Binding GridFilter}" ContentTemplate="{StaticResource Filters}" HorizontalContentAlignment="Stretch"/>
-            </DockPanel>
-            <TextBlock Foreground="Firebrick" Text="{Binding GridError}"/>
-        </StackPanel>
-        <TextBlock DockPanel.Dock="Bottom" Text="{Binding Status}" Margin="0,12,0,0" TextWrapping="Wrap"/>
-        <TabControl SelectedIndex="{Binding SelectedView}">
-            <TabItem Header="Commands">
-                <DataGrid x:Name="CommandGrid" ItemsSource="{Binding Commands}" IsReadOnly="True"
-                          AutoGenerateColumns="False" AlternatingRowBackground="#EFF6FC" GridLinesVisibility="Horizontal"
-                          HorizontalGridLinesBrush="#DFE7F0" HeadersVisibility="Column" ColumnHeaderHeight="32"
-                          EnableRowVirtualization="True" AreRowDetailsFrozen="True">
-                    <DataGrid.RowStyle>
-                        <Style TargetType="DataGridRow">
-                            <Setter Property="DetailsVisibility" Value="Collapsed"/>
+            <DockPanel Margin="0,8">
+                <Button Content="Read log" Command="{Binding ReadCommand}" Padding="16,5" Background="#15588A" Foreground="White"/>
+                <Button Content="Cancel" Command="{Binding ReadCancelCommand}" Padding="10,5" Margin="6,0,14,0"/>
+                <CheckBox Content="Trust server certificate" VerticalAlignment="Center" IsChecked="{Binding TrustServerCertificate}"/>
+                <Button DockPanel.Dock="Right" Content="Details…" Padding="16,5" Click="OpenDetails" ToolTip="Open command details (Enter)">
+                    <Button.Style>
+                        <Style TargetType="Button">
                             <Style.Triggers>
-                                <DataTrigger Binding="{Binding IsExpanded}" Value="True">
-                                    <Setter Property="DetailsVisibility" Value="Visible"/>
-                                </DataTrigger>
+                                <DataTrigger Binding="{Binding SelectedCommand}" Value="{x:Null}"><Setter Property="IsEnabled" Value="False"/></DataTrigger>
                             </Style.Triggers>
                         </Style>
-                    </DataGrid.RowStyle>
+                    </Button.Style>
+                </Button>
+                <Button DockPanel.Dock="Right" Content="Restore grid filters" Command="{Binding ShowAllCommand}" Margin="0,0,8,0"
+                        Visibility="{Binding RelatedOnly, Converter={StaticResource VisibleIf}}" Padding="10,5"/>
+                <TextBlock Text="{Binding VisibleCount}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="10,0"/>
+            </DockPanel>
+            <DockPanel Margin="0,0,0,6">
+                <ToggleButton x:Name="FiltersOpen" Padding="10,4">
+                    <ToggleButton.Style>
+                        <Style TargetType="ToggleButton">
+                            <Setter Property="Content" Value="▸  Filters"/>
+                            <Style.Triggers>
+                                <Trigger Property="IsChecked" Value="True"><Setter Property="Content" Value="▾  Filters"/></Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ToggleButton.Style>
+                </ToggleButton>
+                <TextBlock Text="{Binding FilterSummary}" ToolTip="{Binding FilterSummary}" TextTrimming="CharacterEllipsis"
+                           Margin="12,0,0,0" VerticalAlignment="Center" Foreground="#415F77"/>
+            </DockPanel>
+            <StackPanel Visibility="{Binding IsChecked, ElementName=FiltersOpen, Converter={StaticResource VisibleIf}}" Margin="0,0,0,8">
+                <StackPanel Orientation="Horizontal" Margin="0,2,0,6">
+                    <RadioButton GroupName="Mode" Content="Grid · instant" IsChecked="{Binding GridMode}" VerticalAlignment="Center"/>
+                    <RadioButton GroupName="Mode" Content="SQL · before row limit" IsChecked="{Binding SqlMode}" Margin="18,0" VerticalAlignment="Center"/>
+                    <Button Content="Apply SQL filters" Command="{Binding ReadCommand}" Padding="10,3"
+                            Visibility="{Binding SqlMode, Converter={StaticResource VisibleIf}}"/>
+                    <TextBlock VerticalAlignment="Center" Margin="14,0" Text="Transaction start · yyyy-MM-dd HH:mm:ss.fff · time optional"/>
+                </StackPanel>
+                <ContentControl Content="{Binding ActiveFilter}" ContentTemplate="{StaticResource Filters}" HorizontalContentAlignment="Stretch"/>
+            </StackPanel>
+            <TextBlock Foreground="Firebrick" Text="{Binding GridError}">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                        <Style.Triggers>
+                            <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
+        </StackPanel>
+        <TextBlock DockPanel.Dock="Bottom" Text="{Binding Status}" Margin="0,8,0,0" TextWrapping="Wrap"/>
+        <TabControl SelectedIndex="{Binding SelectedView}">
+            <TabItem Header="{Binding CommandHeader}" ToolTip="One reconstructed command per row change. Double-click a command for details.">
+                <DataGrid x:Name="CommandGrid" ItemsSource="{Binding Commands}" SelectedItem="{Binding SelectedCommand, Mode=TwoWay}"
+                          PreviewKeyDown="CommandKeyDown" MouseDoubleClick="CommandDoubleClick"
+                          PreviewMouseRightButtonDown="SelectContextRow" SelectionChanged="CommandSelectionChanged">
+                    <DataGrid.ContextMenu>
+                        <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+                            <MenuItem Header="Command details…" Click="OpenDetails" InputGestureText="Enter"/>
+                            <MenuItem Header="View related log entries" Command="{Binding ShowRelatedCommand}"/>
+                        </ContextMenu>
+                    </DataGrid.ContextMenu>
                     <DataGrid.Columns>
-                        <DataGridTemplateColumn Header="Logs" Width="62">
-                            <DataGridTemplateColumn.CellTemplate>
-                                <DataTemplate>
-                                    <ToggleButton IsChecked="{Binding IsExpanded, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Margin="3" Padding="3"
-                                                  ToolTip="Expand log entries, decoded values and undo SQL">
-                                        <StackPanel Orientation="Horizontal">
-                                            <TextBlock Margin="0,0,5,0">
-                                                <TextBlock.Style>
-                                                    <Style TargetType="TextBlock">
-                                                        <Setter Property="Text" Value="▸"/>
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding IsExpanded}" Value="True">
-                                                                <Setter Property="Text" Value="▾"/>
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </TextBlock.Style>
-                                            </TextBlock>
-                                            <TextBlock Text="{Binding Command.Entries.Count}"/>
-                                        </StackPanel>
-                                    </ToggleButton>
-                                </DataTemplate>
-                            </DataGridTemplateColumn.CellTemplate>
-                        </DataGridTemplateColumn>
-                        <DataGridTextColumn Header="Transaction start" Binding="{Binding Row.BeginTime, StringFormat={}{0:yyyy-MM-dd HH:mm:ss.fff}}" Width="180"/>
-                        <DataGridTextColumn Header="Transaction ID" Binding="{Binding Row.TransactionId}" Width="125"/>
-                        <DataGridTextColumn Header="Status" Binding="{Binding Row.TransactionStatus}" Width="95"/>
-                        <DataGridTextColumn Header="Username" Binding="{Binding Row.Username}" Width="155">
+                        <DataGridTextColumn Header="Transaction start" Binding="{Binding Row.BeginTime, StringFormat={}{0:yyyy-MM-dd HH:mm:ss.fff}}" Width="173" ElementStyle="{StaticResource Cell}"/>
+                        <DataGridTextColumn Header="Transaction ID" Binding="{Binding Row.TransactionId}" Width="119" ElementStyle="{StaticResource Cell}"/>
+                        <DataGridTextColumn Header="Status" Binding="{Binding Row.TransactionStatus}" Width="96" ElementStyle="{StaticResource Category}"/>
+                        <DataGridTextColumn Header="Username" Binding="{Binding Row.Username}" Width="130" ElementStyle="{StaticResource Cell}"/>
+                        <DataGridTextColumn Header="Table" Binding="{Binding Row.TableName}" Width="140" ElementStyle="{StaticResource Cell}"/>
+                        <DataGridTextColumn Header="Command" Binding="{Binding Name}" Width="85" ElementStyle="{StaticResource Category}"/>
+                        <DataGridTextColumn Header="Reconstructed SQL" Binding="{Binding CompactSql}" Width="*" MinWidth="220">
                             <DataGridTextColumn.ElementStyle>
-                                <Style TargetType="TextBlock"><Setter Property="ToolTip" Value="{Binding Row.Username}"/></Style>
-                            </DataGridTextColumn.ElementStyle>
-                        </DataGridTextColumn>
-                        <DataGridTextColumn Header="Table" Binding="{Binding Row.TableName}" Width="155">
-                            <DataGridTextColumn.ElementStyle>
-                                <Style TargetType="TextBlock"><Setter Property="ToolTip" Value="{Binding Row.TableName}"/></Style>
-                            </DataGridTextColumn.ElementStyle>
-                        </DataGridTextColumn>
-                        <DataGridTextColumn Header="Command" Binding="{Binding Command.Name}" Width="95"/>
-                        <DataGridTextColumn Header="Reconstructed SQL" Binding="{Binding Sql}" Width="*" MinWidth="250">
-                            <DataGridTextColumn.ElementStyle>
-                                <Style TargetType="TextBlock">
-                                    <Setter Property="TextWrapping" Value="Wrap"/>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource Cell}">
                                     <Setter Property="FontFamily" Value="Consolas"/>
-                                    <Setter Property="FontSize" Value="13"/>
-                                    <Setter Property="Padding" Value="5"/>
-                                    <Setter Property="ToolTip" Value="{Binding Sql}"/>
+                                    <Setter Property="ToolTip" Value="{Binding Row.CommandSql, TargetNullValue='See decoded values for details'}"/>
                                 </Style>
                             </DataGridTextColumn.ElementStyle>
                         </DataGridTextColumn>
                     </DataGrid.Columns>
-                    <DataGrid.RowDetailsTemplate>
-                        <DataTemplate>
-                            <TabControl Margin="24,4,10,10" MaxHeight="230">
-                                <TabItem Header="Related log entries" ToolTip="Index changes inferred from table, transaction and log order">
-                                    <DataGrid ItemsSource="{Binding Command.Entries}" AutoGenerateColumns="False" IsReadOnly="True"
-                                              HeadersVisibility="Column" GridLinesVisibility="Horizontal" RowHeight="26" FontSize="13">
-                                        <DataGrid.Columns>
-                                            <DataGridTextColumn Header="LSN" Binding="{Binding Lsn}" Width="185"/>
-                                            <DataGridTextColumn Header="Operation" Binding="{Binding Operation}" Width="175"/>
-                                            <DataGridTextColumn Header="Context" Binding="{Binding Context}" Width="165"/>
-                                            <DataGridTextColumn Header="Index" Binding="{Binding IndexName, TargetNullValue=Heap}" Width="190"/>
-                                            <DataGridTextColumn Header="Page ID" Binding="{Binding PageId}" Width="130"/>
-                                            <DataGridTextColumn Header="Slot" Binding="{Binding SlotId}" Width="55"/>
-                                            <DataGridTextColumn Header="Bytes" Binding="{Binding Length}" Width="65"/>
-                                            <DataGridTextColumn Header="Decode" Binding="{Binding DecodeStatus}" Width="90"/>
-                                        </DataGrid.Columns>
-                                    </DataGrid>
-                                </TabItem>
-                                <TabItem Header="Decoded values">
-                                    <TextBox IsReadOnly="True" FontFamily="Consolas" Padding="8" Text="{Binding Row.Details, Mode=OneWay}"
-                                             VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
-                                </TabItem>
-                                <TabItem Header="Undo SQL">
-                                    <TextBox IsReadOnly="True" FontFamily="Consolas" Padding="8" Text="{Binding Row.UndoSql, Mode=OneWay, TargetNullValue='Undo unavailable'}"
-                                             VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
-                                </TabItem>
-                            </TabControl>
-                        </DataTemplate>
-                    </DataGrid.RowDetailsTemplate>
                 </DataGrid>
             </TabItem>
-            <TabItem Header="All log entries">
-                <DataGrid x:Name="Records" ItemsSource="{Binding Rows}" IsReadOnly="True" AutoGenerateColumns="False"
-                          AlternatingRowBackground="#EFF6FC" GridLinesVisibility="None" HeadersVisibility="Column"
-                          RowHeight="28" ColumnHeaderHeight="32" EnableRowVirtualization="True">
+            <TabItem Header="{Binding LogHeader}">
+                <DataGrid x:Name="Records" ItemsSource="{Binding Rows}">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Transaction start" Binding="{Binding BeginTime, StringFormat={}{0:yyyy-MM-dd HH:mm:ss.fff}}" Width="195"/>
                         <DataGridTextColumn Header="Current LSN" Binding="{Binding Lsn}" Width="190"/>
                         <DataGridTextColumn Header="Transaction ID" Binding="{Binding TransactionId}" Width="140"/>
-                        <DataGridTextColumn Header="Transaction status" Binding="{Binding TransactionStatus}" Width="150"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource Category}" Header="Transaction status" Binding="{Binding TransactionStatus}" Width="150"/>
                         <DataGridTextColumn Header="Username" Binding="{Binding Username}" Width="210"/>
                         <DataGridTextColumn Header="Operation" Binding="{Binding Operation}" Width="175"/>
                         <DataGridTextColumn Header="Decode" Binding="{Binding DecodeStatus}" Width="95"/>

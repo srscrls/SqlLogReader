@@ -108,13 +108,14 @@ public static partial class RowDecoder
         var (before, after) = reverse ? (target, source) : (source, target);
         var oldSql = new InsertSqlBuilder();
         var newSql = new InsertSqlBuilder();
-        var oldValues = Parse(before, columns, oldSql);
-        var newValues = Parse(after, columns, newSql);
+        var oldValues = Parse(before, columns, oldSql, out var previous);
+        var newValues = Parse(after, columns, newSql, out var current);
         return row with
         {
             DecodeStatus = "Decoded", Details = (deleted ? "Reconstructed from later DELETE\n" :
                 reverse ? "Reconstructed from current row\n" : "") +
                 $"Before\n{oldValues}\nAfter\n{newValues}",
+            Values = Compare(columns, previous, current),
             CommandSql = oldSql.Update(table, newSql), UndoSql = newSql.Update(table, oldSql)
         };
     }

@@ -22,6 +22,20 @@ public class UpdateDecoderTests
     };
 
     [Fact]
+    public void StructuredComparisonPreservesUnchangedNullAndChangedValues()
+    {
+        var decoded = RowDecoder.DecodeSample([Insert, Update]);
+        Assert.Equal(new DecodedValue("Amount", "int", "100", "110"),
+            Assert.Single(decoded[1].Values, v => v.Changed));
+        Assert.Equal(new DecodedValue("Note", "nvarchar", "NULL", "NULL"), decoded[1].Values[2]);
+        Assert.Null(decoded[0].Values[2].Before);
+        Assert.Equal("NULL", decoded[0].Values[2].After);
+        var deleted = RowDecoder.Decode(Insert with { Operation = "LOP_DELETE_ROWS" });
+        Assert.Equal("100", deleted.Values[1].Before);
+        Assert.Null(deleted.Values[1].After);
+    }
+
+    [Fact]
     public void PrimaryKeyUpdateUsesOriginalKeyAndUndoUsesChangedKey()
     {
         ColumnLayout[] columns = [new(1, "Id", "int", 4, false, PrimaryKeyOrdinal: 1),
