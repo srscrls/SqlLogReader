@@ -35,6 +35,18 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
             if ($key.Length -ne 128) { throw 'Invalid record prefix.' }
             $file.Position = [long]$offset
             $length = $file.Read($buffer,0,$buffer.Length)
+            # Undo sector stamps before looking for the record. A stamp
+            # may fall inside either the search prefix or the missing tail.
+            if ($length -lt 72 -or [BitConverter]::ToUInt16($buffer,0) -ne 80) { $results.Add('-'); continue }
+            $size = [BitConverter]::ToUInt16($buffer,6)
+            $used = [BitConverter]::ToUInt16($buffer,4)
+            if ($size -gt $length -or $size % 512 -ne 0 -or $used -gt $size - $size / 512) {
+                $results.Add('-'); continue
+            }
+            for ($pos = 512; $pos -lt $size; $pos += 512) {
+                $buffer[$pos] = $buffer[$size - 1 - $pos / 512]
+            }
+            $length = $used
             $start = $latin.GetString($buffer,0,$length).IndexOf($latin.GetString($key),[StringComparison]::Ordinal)
             if ($start -lt 0 -or $start + 8116 -gt $length) { $results.Add('-') }
             else { $results.Add([Convert]::ToBase64String($buffer,$start,8116)) }

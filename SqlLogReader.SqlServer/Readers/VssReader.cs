@@ -71,7 +71,7 @@ internal static class VssReader
         {
             string? line = await input.ReadLineAsync().ConfigureAwait(false);
             if (line == null || line.StartsWith("ERROR ")) throw new IOException(line ?? "VSS failed.");
-            if (line != "-") media.Scan(Convert.FromBase64String(line), lsn);
+            if (line != "-") media.AcceptRestored(lsn, Convert.FromBase64String(line));
         }
         string? status = await input.ReadLineAsync().ConfigureAwait(false);
         await exit.ConfigureAwait(false);

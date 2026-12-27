@@ -31,12 +31,14 @@ internal sealed class LogMedia
     public void LimitToModules(IEnumerable<LogRecord> rows)
     {
         if (candidates.Count == 0) return;
+        var trees = new ModuleFragments();
         var needed = new HashSet<(string?, string?, string?)>();
         foreach (var row in rows)
         {
+            trees.Observe(row);
             if (row is not { Catalog: "sysobjvalues", Operation: "LOP_INSERT_ROWS",
                     IsCompensation: false, Image: { } root } || !ModuleFragments.IsDefinition(root)) continue;
-            foreach (var (page, slot, _) in ModuleFragments.Pointers(root))
+            foreach (var (page, slot, _) in trees.Pointers(root, row.TransactionId))
                 needed.Add((row.TransactionId, page, slot));
         }
         foreach (var row in rows)
@@ -57,6 +59,55 @@ internal sealed class LogMedia
         }
     }
 
+    // On SQL Server 2025 the end of a log block stores the original first
+    // byte of each 512-byte sector in reverse order. The slot array grows
+    // backwards from the used length. Match both parts of the block LSN.
+    private void ScanBlocks(ReadOnlySpan<byte> bytes)
+    {
+        while (bytes.Length >= RecordSize)
+        {
+            int index = bytes.IndexOf((byte)0x50);
+            if (index < 0 || bytes.Length - index < RecordSize) break;
+            var block = bytes[index..];
+            bytes = block[1..];
+            if (block[1] != 0) continue;
+            int size = BitConverter.ToUInt16(block[6..]);
+            int used = BitConverter.ToUInt16(block[4..]);
+            int slots = BitConverter.ToUInt16(block[2..]);
+            if (size > block.Length || size % 512 != 0 || used > size - size / 512 ||
+                used < 72 + slots * 2 + RecordSize) continue;
+            var sequence = BitConverter.ToUInt32(block[12..]);
+            var offset = BitConverter.ToUInt32(block[16..]);
+            foreach (var (lsn, item) in candidates)
+            {
+                if (BitConverter.ToUInt32(item.Header, 4) != sequence ||
+                    BitConverter.ToUInt32(item.Header, 8) != offset) continue;
+                int slot = Convert.ToInt32(lsn.Split(':')[2], 16);
+                if (slot < 1 || slot > slots) continue;
+                var restored = block[..size].ToArray();
+                for (int pos = 512; pos < size; pos += 512)
+                    restored[pos] = block[size - 1 - pos / 512];
+                int start = BitConverter.ToUInt16(restored, used - slot * 2);
+                if (start >= 72 && start + RecordSize <= used - slots * 2)
+                    AcceptRestored(lsn, restored.AsSpan(start, RecordSize));
+            }
+        }
+    }
+
+    public void AcceptRestored(string lsn, ReadOnlySpan<byte> record)
+    {
+        var item = candidates[lsn];
+        if (record.Length == RecordSize && record[..Payload].SequenceEqual(item.Header.AsSpan(0, Payload)) &&
+            record[Payload..Tail].SequenceEqual(item.Data))
+            Save(item, record[Tail..]);
+    }
+
+    private static void Save(Candidate item, ReadOnlySpan<byte> tail)
+    {
+        if (item.Missing == null) item.Missing = tail.ToArray();
+        else if (!tail.SequenceEqual(item.Missing)) item.Conflict = true;
+    }
+
     public void Scan(ReadOnlySpan<byte> bytes, string? lsn = null)
     {
         foreach (var (key, item) in candidates)
@@ -70,9 +121,7 @@ internal sealed class LogMedia
                 var record = remaining.Slice(index, RecordSize);
                 remaining = remaining[(index + 1)..];
                 if (!Matches(record, item)) continue;
-                var tail = record[Tail..];
-                if (item.Missing == null) item.Missing = tail.ToArray();
-                else if (!tail.SequenceEqual(item.Missing)) item.Conflict = true;
+                Save(item, record[Tail..]);
             }
         }
     }
@@ -99,12 +148,13 @@ internal sealed class LogMedia
         Span<byte> magic = stackalloc byte[8];
         file.ReadExactly(magic);
         file.Position = 0;
-        var window = new byte[RecordSize + 65536];
+        var window = new byte[2 * 65536];
         int carry = 0;
         void Consume(int size)
         {
+            ScanBlocks(window.AsSpan(0, carry + size));
             Scan(window.AsSpan(0, carry + size));
-            int next = Math.Min(RecordSize - 1, carry + size);
+            int next = Math.Min(65535, carry + size);
             Array.Copy(window, carry + size - next, window, 0, next);
             carry = next;
         }

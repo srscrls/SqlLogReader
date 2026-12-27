@@ -25,6 +25,7 @@ public static class DdlDecoder
 
     public static DdlOperation[] Decode(IEnumerable<LogRecord> records)
     {
+        var trees = new ModuleFragments();
         var objects = new List<ObjectRow>();
         var modules = new List<Module>();
         var fragments = new Dictionary<(string?, string?, string?), RowModification>();
@@ -32,6 +33,7 @@ public static class DdlDecoder
         foreach (var r in records)
         {
             if (r.IsCompensation || r.TransactionId is null or "0000:00000000") continue;
+            trees.Observe(r);
             if (r.Catalog == "sysobjvalues" && r.Context == "LCX_TEXT_MIX" &&
                 r.Modification is { Offset: 14, OldBytes.Length: 0 } fragment)
                 fragments[(r.TransactionId, r.PageId, r.SlotId)] = fragment;
@@ -61,7 +63,7 @@ public static class DdlDecoder
                 if (r.Operation == "LOP_DELETE_ROWS") roots.Remove(key, out text);
                 else
                 {
-                    var data = ReadFragments(b, r.TransactionId, fragments);
+                    var data = ReadFragments(b, r.TransactionId, fragments, trees);
                     if (data != null) text = ReadText(data, Number(b, 28), r.DatabaseCodePage);
                     if (text != null) roots[key] = text;
                 }
@@ -124,13 +126,13 @@ public static class DdlDecoder
         catch (DecoderFallbackException) { return null; }
     }
 
-    // Direct LOB roots list cumulative byte counts followed by page/file/slot.
+    // LOB pointers list cumulative byte counts followed by page/file/slot.
     // Never substitute a current page or fragments belonging to another transaction.
     private static byte[]? ReadFragments(byte[] root, string transaction,
-        Dictionary<(string?, string?, string?), RowModification> fragments)
+        Dictionary<(string?, string?, string?), RowModification> fragments, ModuleFragments trees)
     {
         using var buffer = new MemoryStream();
-        foreach (var (page, slot, end) in ModuleFragments.Pointers(root))
+        foreach (var (page, slot, end) in trees.Pointers(root, transaction))
         {
             if (!fragments.TryGetValue((transaction, page, slot), out var fragment) ||
                 end != buffer.Length + fragment.NewBytes.Length) return null;
