@@ -55,6 +55,14 @@ internal sealed class InsertSqlBuilder
     private string Limit => key.Count == 0 ? " TOP (1)" : "";
     private string Match => string.Join("\n  AND ", key.Count == 0 ? predicates : key.Values.Select(i => predicates[i]));
 
+    public string Write(string table, string column, string text, int offset, int length)
+    {
+        if (key.Count == 0) throw new InvalidDataException("A partial update needs a primary key.");
+        string name = "[" + column.Replace("]", "]]") + "]";
+        string literal = "N'" + text.Replace("'", "''") + "'";
+        return $"UPDATE {table}\nSET {name}.WRITE({literal}, {offset}, {length})\nWHERE {Match};";
+    }
+
     public string Update(string table, InsertSqlBuilder target)
     {
         var assignments = new List<string>();

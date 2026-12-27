@@ -71,7 +71,7 @@ public static partial class RowDecoder
         columns.Select((c, i) => new DecodedValue(c.Name, c.Type, before?[i], after?[i])).ToArray();
 
     private static string Parse(byte[] data, IReadOnlyList<ColumnLayout> columns, InsertSqlBuilder sql, out string[] values,
-        LogRecord row, TextLobHistory? history, bool historical)
+        LogRecord row, TextLobHistory? history, bool historical, Action<ColumnLayout, int, int>? inspectRoot = null)
     {
         values = new string[columns.Count];
         int Word(int offset)
@@ -116,6 +116,15 @@ public static partial class RowDecoder
                     "Invalid variable offset or off-row value.");
                 Require(!missing || end == start, "Unexpected data for NULL column.");
                 ReadOnlySpan<byte> bytes = data.AsSpan(start, end - start);
+                if (external && inspectRoot != null)
+                {
+                    Require(!missing && col.PrimaryKeyOrdinal == 0 && bytes.Length >= 24 &&
+                        (bytes.Length - 12) % 12 == 0 && Word(start) == 4 && bytes[2] == 0,
+                        "Unsupported MAX root.");
+                    inspectRoot(col, start, end);
+                    start = end;
+                    continue;
+                }
                 if (external)
                 {
                     if (missing || history == null) throw new InvalidDataException("Missing MAX value history.");

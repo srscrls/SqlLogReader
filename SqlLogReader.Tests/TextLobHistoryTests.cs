@@ -7,6 +7,48 @@ namespace SqlLogReader.Tests;
 public class TextLobHistoryTests
 {
     [Theory]
+    [InlineData("valid")]
+    [InlineData("other page")]
+    [InlineData("no key")]
+    [InlineData("wrong transaction")]
+    [InlineData("out of bounds")]
+    [InlineData("wrong version")]
+    public void PartialWriteRequiresMatchingDirectRootAndKey(string scenario)
+    {
+        var deleted = new LogRecord("3", "delete", "LOP_DELETE_ROWS", "LCX_MARK_AS_GHOST", null, "p", "0", null)
+        {
+            TableName = "dbo.T", IndexId = 1, AllocationId = 1, QualifiedTable = "[dbo].[T]",
+            Image = Convert.FromHexString("300008000100000002000001002780040000CB02000000CB630000040000009902000001000000"),
+            Columns = [new(1, "Id", "int", 4, false, PrimaryKeyOrdinal: scenario == "no key" ? 0 : 1),
+                new(2, "V", "varchar", -1, false, 1252)]
+        };
+        var update = deleted with
+        {
+            Lsn = "2", TransactionId = "update", Operation = "LOP_MODIFY_ROW", Context = "LCX_CLUSTERED",
+            Image = null, Modification = new(18, 2, [255, 1], scenario == "wrong version" ? [201, 2] : [203, 2])
+        };
+        var fragment = update with
+        {
+            Lsn = "1", TransactionId = scenario == "wrong transaction" ? "other" : "update",
+            Context = "LCX_TEXT_MIX", PageId = scenario == "other page" ? "0001:00000298" : "0001:00000299",
+            AllocationId = 2, Modification = new(scenario == "out of bounds" ? 17 : 15, 2, [65, 66], [67, 68])
+        };
+        var result = RowDecoder.DecodeSample([fragment, update, deleted]);
+        Assert.Null(result[2].UndoSql);
+        if (scenario == "valid")
+        {
+            Assert.Contains("[V].WRITE(N'CD', 1, 2)", result[1].CommandSql);
+            Assert.Contains("[V].WRITE(N'AB', 1, 2)", result[1].UndoSql);
+            Assert.Equal("DELETE FROM [dbo].[T]\nWHERE [Id] = 1;", result[2].CommandSql);
+        }
+        else
+        {
+            Assert.Null(result[1].CommandSql);
+            Assert.Null(result[1].UndoSql);
+        }
+    }
+
+    [Theory]
     [InlineData("complete")]
     [InlineData("partial")]
     [InlineData("other transaction")]
