@@ -4,6 +4,10 @@ public sealed record LogRecord(string Lsn, string? TransactionId, string? Operat
     string? Context, string? AllocationUnit, string? PageId, string? SlotId, string? Length)
 {
     public long? AllocationId { get; init; }
+    public DateTime? BeginTime { get; init; }
+    public string? TableName { get; init; }
+    // Newest first within the physical page, numbered before SQL filtering.
+    public long? PageSequence { get; init; }
     public byte[]? Image { get; init; }
     public RowModification? Modification { get; init; }
     public IReadOnlyList<RowModification>? ColumnChanges { get; init; }

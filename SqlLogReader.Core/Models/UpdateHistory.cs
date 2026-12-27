@@ -7,12 +7,23 @@ public static class UpdateHistory
     public static IEnumerable<List<int>> MissingInserts(IReadOnlyList<LogRecord> rows)
     {
         var closedPages = new HashSet<string>();
+        var sequences = new Dictionary<string, long>();
         var closedSlots = new HashSet<(string, string)>();
         var runs = new Dictionary<(string, string), List<int>>();
         for (int i = rows.Count - 1; i >= 0; i--)
         {
             var row = rows[i];
             if (row.PageId is not { Length: > 0 } page || closedPages.Contains(page)) continue;
+            // A filtered-out later change could make the current row unsafe.
+            if (row.PageSequence is long sequence)
+            {
+                if (sequence != sequences.GetValueOrDefault(page) + 1)
+                {
+                    closedPages.Add(page);
+                    continue;
+                }
+                sequences[page] = sequence;
+            }
             if (row.SlotId is not { Length: > 0 } slot || slot == "-1" ||
                 row.Operation is "LOP_FORMAT_PAGE" or "LOP_DELETE_SPLIT" or "LOP_EXPUNGE_ROWS")
             {

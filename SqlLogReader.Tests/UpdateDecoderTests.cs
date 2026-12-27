@@ -22,6 +22,18 @@ public class UpdateDecoderTests
     };
 
     [Fact]
+    public void FilteredPageGapsBreakForwardAndReverseHistory()
+    {
+        var update = Update with { PageSequence = 2 };
+        var rows = RowDecoder.DecodeSample([Insert with { PageSequence = 4 }, update]);
+        Assert.Null(rows[1].RedoSql);
+        Assert.Empty(UpdateHistory.MissingInserts([update]));
+        var delete = Insert with { Operation = "LOP_DELETE_ROWS", PageSequence = 1,
+            Image = Convert.FromHexString("10000C00010000006E000000030004") };
+        Assert.Null(RowDecoder.DecodeSample([update with { PageSequence = 3 }, delete])[0].UndoSql);
+    }
+
+    [Fact]
     public void RejectsEntireColumnUpdateWhenSecondRangeIsInvalid()
     {
         var insert = Insert with

@@ -1,6 +1,7 @@
 using SqlLogReader.SqlServer.Readers;
 using Microsoft.Data.SqlClient;
 using SqlLogReader.Engine;
+using SqlLogReader.Core.Models;
 using Xunit;
 
 namespace SqlLogReader.IntegrationTests;
@@ -39,6 +40,8 @@ public class ReaderTests
         var decoded = RowDecoder.DecodeSample(sample);
         var insert = decoded.Last(r => r.Operation == "LOP_INSERT_ROWS" && r.RedoSql?.Contains("79283, N'Carlos'") == true);
         var transaction = decoded.Where(r => r.TransactionId == insert.TransactionId).ToArray();
+        Assert.NotNull(insert.BeginTime);
+        Assert.All(transaction, r => Assert.Equal(insert.BeginTime, r.BeginTime));
         var update = transaction.Single(r => r.RedoSql?.Contains("SET [Name] = N'Hari'") == true);
         Assert.Contains("SET [Name] = N'Carlos'", update.UndoSql);
         var delete = transaction.Single(r => r.Operation == "LOP_DELETE_ROWS" && r.UndoSql?.Contains("79283, N'Hari'") == true);
@@ -56,9 +59,12 @@ public class ReaderTests
         Assert.Equal(multi.RedoSql, reverseMulti.RedoSql);
         Assert.Equal(multi.UndoSql, reverseMulti.UndoSql);
         var filtered = await reader.ReadAsync(settings.DataSource, settings.InitialCatalog, 2,
-            settings.TrustServerCertificate, default, true, path);
+            settings.TrustServerCertificate, default, true, path,
+            new LogFilter(Table: "dbo.LogReaderInsertDemo", TransactionId: insert.TransactionId!,
+                From: insert.BeginTime, Until: insert.BeginTime.Value.AddMilliseconds(1)));
         Assert.Equal(2, filtered.Count);
         Assert.All(filtered, r => Assert.Equal("LOP_INSERT_ROWS", r.Operation));
+        Assert.All(filtered, r => Assert.Equal(insert.BeginTime, r.BeginTime));
     }
 
     private static SqlConnection TestConnection()
@@ -102,6 +108,14 @@ public class ReaderTests
         var changes = RowDecoder.DecodeSample(sample).Where(r => r.IsUpdate &&
             r.QualifiedTable?.EndsWith($"[{name}]") == true && r.Context == context).ToArray();
         Assert.Equal(4, changes.Length);
+        Assert.NotNull(changes[0].BeginTime);
+        var filter = new LogFilter("UPDATE", name, changes[0].TransactionId!, changes[0].BeginTime);
+        var latest = await TransactionLogReader.ReadSampleAsync(connection, transaction, 1, false, default, filter: filter);
+        Assert.Equal(changes[^1].Lsn, Assert.Single(latest).Lsn);
+        Assert.Equal(changes[0].BeginTime, latest[0].BeginTime);
+        var excluded = await TransactionLogReader.ReadSampleAsync(connection, transaction, 1, false, default,
+            filter: filter with { From = null, Until = changes[0].BeginTime });
+        Assert.Empty(excluded);
         Assert.Equal(3, changes.Count(r => r.Operation == "LOP_MODIFY_COLUMNS"));
         Assert.All(changes, r => Assert.True(r.DecodeStatus == "Decoded", r.Details));
         Assert.Contains("SET [A] = 110, [F] = 210", changes[0].RedoSql);

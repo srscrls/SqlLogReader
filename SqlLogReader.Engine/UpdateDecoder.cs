@@ -10,7 +10,7 @@ public static partial class RowDecoder
         DecodeStatus = "Skipped", Details = reason, RedoSql = null, UndoSql = null
     };
 
-    // Input must be a contiguous sample in ascending LSN order. Physical row
+    // Input must be in ascending LSN order. Physical row
     // history spans transactions, but must never carry over between reads.
     public static LogRecord[] DecodeSample(IReadOnlyList<LogRecord> rows, CancellationToken token = default)
     {
@@ -23,6 +23,7 @@ public static partial class RowDecoder
     private static void ReplayImages(IReadOnlyList<LogRecord> rows, LogRecord[] result, bool reverse, CancellationToken token)
     {
         var pages = new Dictionary<string, Dictionary<string, (long Allocation, byte[] Image, bool Deleted)>>();
+        var sequences = new Dictionary<string, long>();
         var current = reverse ? UpdateHistory.MissingInserts(rows).Select(run => run[0]).ToHashSet() : null;
         string baseline = reverse ? "LOP_DELETE_ROWS" : "LOP_INSERT_ROWS";
         for (int step = 0; step < rows.Count; step++)
@@ -32,6 +33,12 @@ public static partial class RowDecoder
             var row = rows[i];
             if (!reverse) result[i] = Decode(row);
             if (row.PageId is not { Length: > 0 } page) continue;
+            if (row.PageSequence is long sequence)
+            {
+                if (sequences.TryGetValue(page, out long previous) && sequence != previous + (reverse ? 1 : -1))
+                    pages.Remove(page);
+                sequences[page] = sequence;
+            }
             if (row.SlotId is not { Length: > 0 } slot || slot == "-1" ||
                 row.Operation is "LOP_FORMAT_PAGE" or "LOP_DELETE_SPLIT" or "LOP_EXPUNGE_ROWS")
             {

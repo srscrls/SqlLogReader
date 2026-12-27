@@ -9,7 +9,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
 {
     public async Task<IReadOnlyList<LogRecord>> ReadAsync(string server, string database,
         int limit, bool trustServerCertificate, CancellationToken cancellationToken, bool insertsOnly = false,
-        string? backupPath = null)
+        string? backupPath = null, LogFilter? filter = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(server);
         ArgumentException.ThrowIfNullOrWhiteSpace(database);
@@ -30,7 +30,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         if (backupPath != null)
             await ValidateBackupAsync(connection, backupPath, cancellationToken).ConfigureAwait(false);
-        return await ReadSampleAsync(connection, null, limit, insertsOnly, cancellationToken, backupPath).ConfigureAwait(false);
+        return await ReadSampleAsync(connection, null, limit, insertsOnly, cancellationToken, backupPath, filter).ConfigureAwait(false);
     }
 
     private static async Task ValidateBackupAsync(SqlConnection connection, string path, CancellationToken token)
@@ -54,11 +54,11 @@ public sealed class TransactionLogReader : ITransactionLogReader
 
     internal static async Task<IReadOnlyList<LogRecord>> ReadSampleAsync(SqlConnection connection,
         SqlTransaction? transaction, int limit, bool insertsOnly, CancellationToken cancellationToken,
-        string? backupPath = null)
+        string? backupPath = null, LogFilter? filter = null)
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        // Replay needs a contiguous LSN window. Read the newest records first.
+        filter ??= new();
         // fn_dump_dblog has 64 device arguments. Use one parameterized disk file.
         string source = "sys.fn_dblog(NULL, NULL)";
         if (backupPath != null)
@@ -68,20 +68,44 @@ public sealed class TransactionLogReader : ITransactionLogReader
             command.Parameters.Add("@path", SqlDbType.NVarChar, -1).Value = backupPath;
         }
         command.CommandText = $"""
-            SELECT TOP (@limit) [Current LSN], [Transaction ID], [Operation],
+            WITH history AS (
+            SELECT [Current LSN], [Transaction ID], [Operation],
                 [Context], [AllocUnitName], [Page ID], [Slot ID], [Log Record Length],
                 [AllocUnitId], CASE WHEN [Operation] IN ('LOP_INSERT_ROWS', 'LOP_DELETE_ROWS')
-                                    THEN [RowLog Contents 0] END,
+                                    THEN [RowLog Contents 0] END AS ImageBytes,
                 [Offset in Row], [Modify Size],
-                CASE WHEN [Operation] IN ('LOP_MODIFY_ROW','LOP_MODIFY_COLUMNS') THEN [RowLog Contents 0] END,
-                CASE WHEN [Operation] IN ('LOP_MODIFY_ROW','LOP_MODIFY_COLUMNS') THEN [RowLog Contents 1] END,
-                CASE WHEN [Operation] = 'LOP_MODIFY_COLUMNS' THEN [Log Record] END
+                CASE WHEN [Operation] IN ('LOP_MODIFY_ROW','LOP_MODIFY_COLUMNS') THEN [RowLog Contents 0] END AS OldBytes,
+                CASE WHEN [Operation] IN ('LOP_MODIFY_ROW','LOP_MODIFY_COLUMNS') THEN [RowLog Contents 1] END AS NewBytes,
+                CASE WHEN [Operation] = 'LOP_MODIFY_COLUMNS' THEN [Log Record] END AS RawRecord,
+                MAX(CASE WHEN [Operation] = 'LOP_BEGIN_XACT' AND [Transaction ID] <> '0000:00000000'
+                    THEN TRY_CONVERT(datetime2(3), [Begin Time], 121) END)
+                    OVER (PARTITION BY [Transaction ID] ORDER BY [Current LSN] ROWS UNBOUNDED PRECEDING) AS Started,
+                ROW_NUMBER() OVER (PARTITION BY [Page ID] ORDER BY [Current LSN] DESC) AS PageSequence
             FROM {source}
-            WHERE @insertsOnly = 0 OR [Operation] = 'LOP_INSERT_ROWS'
+            ), names AS (
+                SELECT a.allocation_unit_id, SCHEMA_NAME(t.schema_id) + N'.' + t.name AS TableName
+                FROM sys.allocation_units a
+                JOIN sys.partitions p ON p.hobt_id = a.container_id
+                JOIN sys.tables t ON t.object_id = p.object_id
+                WHERE a.type IN (1, 3)
+            )
+            SELECT TOP (@limit) h.*, n.TableName
+            FROM history h LEFT JOIN names n ON n.allocation_unit_id = h.AllocUnitId
+            WHERE (@operation = N'' OR [Operation] = @operation OR
+                   (@operation = N'UPDATE' AND [Operation] IN ('LOP_MODIFY_ROW','LOP_MODIFY_COLUMNS')))
+              AND (@tx = N'' OR LOWER([Transaction ID]) = LOWER(@tx))
+              AND (@table = N'' OR CHARINDEX(LOWER(@table), LOWER(n.TableName)) > 0
+                   OR CHARINDEX(LOWER(@table), LOWER([AllocUnitName])) > 0)
+              AND (@from IS NULL OR Started >= @from)
+              AND (@until IS NULL OR Started < @until)
             ORDER BY [Current LSN] DESC;
             """;
         command.Parameters.Add("@limit", SqlDbType.Int).Value = limit;
-        command.Parameters.Add("@insertsOnly", SqlDbType.Bit).Value = insertsOnly;
+        command.Parameters.Add("@operation", SqlDbType.NVarChar, -1).Value = insertsOnly ? "LOP_INSERT_ROWS" : filter.Operation;
+        command.Parameters.Add("@table", SqlDbType.NVarChar, -1).Value = filter.Table;
+        command.Parameters.Add("@tx", SqlDbType.NVarChar, -1).Value = filter.TransactionId;
+        command.Parameters.Add("@from", SqlDbType.DateTime2).Value = (object?)filter.From ?? DBNull.Value;
+        command.Parameters.Add("@until", SqlDbType.DateTime2).Value = (object?)filter.Until ?? DBNull.Value;
         // Finding the newest LSNs can require scanning the entire backup.
         command.CommandTimeout = backupPath == null ? 30 : 180;
 
@@ -92,8 +116,11 @@ public sealed class TransactionLogReader : ITransactionLogReader
         {
             cancellationToken.ThrowIfCancellationRequested();
             rows.Add(new LogRecord(reader.GetString(0), Value(1), Value(2), Value(3),
-                Value(4), Value(5), Value(6), Value(7))
+                string.IsNullOrWhiteSpace(Value(4)) ? Value(17) : Value(4), Value(5), Value(6), Value(7))
             {
+                BeginTime = reader.IsDBNull(15) ? null : reader.GetDateTime(15),
+                PageSequence = reader.GetInt64(16),
+                TableName = Value(17),
                 AllocationId = reader.IsDBNull(8) ? null : Convert.ToInt64(reader.GetValue(8)),
                 Image = reader.IsDBNull(9) ? null : (byte[])reader.GetValue(9),
                 Modification = !reader.IsDBNull(14) || reader.IsDBNull(10) || reader.IsDBNull(11) || reader.IsDBNull(12) || reader.IsDBNull(13)

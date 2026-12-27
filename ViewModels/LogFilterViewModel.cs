@@ -1,0 +1,33 @@
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using SqlLogReader.Core.Models;
+
+namespace SqlLogReader.ViewModels;
+
+public partial class LogFilterViewModel : ObservableObject
+{
+    public string[] Operations { get; } = ["All", "UPDATE", "LOP_INSERT_ROWS", "LOP_DELETE_ROWS",
+        "LOP_MODIFY_ROW", "LOP_MODIFY_COLUMNS", "LOP_BEGIN_XACT", "LOP_COMMIT_XACT", "LOP_ABORT_XACT"];
+
+    [ObservableProperty] private string operation = "All";
+    [ObservableProperty] private string table = "";
+    [ObservableProperty] private string transactionId = "";
+    [ObservableProperty] private string from = "";
+    [ObservableProperty] private string until = "";
+
+    public LogFilter Build()
+    {
+        var start = LogFilter.ParseTime(From);
+        var end = LogFilter.ParseTime(Until);
+        if (start >= end) throw new FormatException("From must be earlier than Until.");
+        var op = Operation.Trim().ToUpperInvariant();
+        return new(op == "ALL" ? "" : op, Table.Trim(), TransactionId.Trim(), start, end);
+    }
+
+    [RelayCommand]
+    private void Clear()
+    {
+        Operation = "All";
+        Table = TransactionId = From = Until = "";
+    }
+}
