@@ -7,6 +7,47 @@ namespace SqlLogReader.Tests;
 public class TextLobHistoryTests
 {
     [Theory]
+    [InlineData("complete")]
+    [InlineData("partial")]
+    [InlineData("other transaction")]
+    [InlineData("missing tail")]
+    [InlineData("delete only")]
+    public void ReverseReplayRequiresCompleteReplacementAndMatchingDelete(string scenario)
+    {
+        var deleted = new LogRecord("3", "delete", "LOP_DELETE_ROWS", "LCX_MARK_AS_GHOST", null, "p", "0", null)
+        {
+            TableName = "dbo.T", IndexId = 1, AllocationId = 1, QualifiedTable = "[dbo].[T]",
+            Image = Convert.FromHexString("300008000100000002000001002780040000FF02000000CB630000020000009902000001000000"),
+            Columns = [new(1, "Id", "int", 4, false, PrimaryKeyOrdinal: 1), new(2, "V", "varchar", -1, false, 1252)]
+        };
+        var update = deleted with
+        {
+            Lsn = "2", TransactionId = "update", Operation = "LOP_MODIFY_ROW", Context = "LCX_CLUSTERED",
+            Image = null, Modification = new(19, 1, [1], [2])
+        };
+        var fragment = update with
+        {
+            Lsn = "1", TransactionId = scenario == "other transaction" ? "other" : "update",
+            PageId = "0001:00000299", AllocationId = 2, Context = "LCX_TEXT_MIX",
+            Modification = new(scenario == "partial" ? 15 : 14, 2, [65, 66],
+                scenario == "missing tail" ? [67] : [67, 68])
+        };
+        var results = RowDecoder.DecodeSample(scenario == "delete only" ? [deleted] : [fragment, update, deleted]);
+        if (scenario == "complete")
+        {
+            Assert.Contains("N'CD'", results[1].CommandSql);
+            Assert.Contains("N'AB'", results[1].UndoSql);
+            Assert.Equal("DELETE FROM [dbo].[T]\nWHERE [Id] = 1;", results[2].CommandSql);
+            Assert.Contains("N'CD'", results[2].UndoSql);
+        }
+        else Assert.All(results, row =>
+        {
+            Assert.Null(row.CommandSql);
+            Assert.Null(row.UndoSql);
+        });
+    }
+
+    [Theory]
     [InlineData("valid")]
     [InlineData("wrong blob")]
     [InlineData("missing")]

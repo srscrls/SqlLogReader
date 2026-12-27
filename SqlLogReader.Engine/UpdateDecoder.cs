@@ -23,7 +23,8 @@ public static partial class RowDecoder
     private static void ReplayImages(IReadOnlyList<LogRecord> rows, LogRecord[] result, bool reverse, CancellationToken token)
     {
         var history = reverse ? null : new TextLobHistory();
-        var pages = new Dictionary<string, Dictionary<string, (long Allocation, byte[] Image, bool Deleted)>>();
+        var pages = new Dictionary<string, Dictionary<string, (long Allocation, byte[] Image, bool Deleted, int? PendingDelete)>>();
+        ILookup<string?, LogRecord>? transactions = null;
         var sequences = new Dictionary<string, long>();
         var current = reverse ? UpdateHistory.MissingInserts(rows).Select(run => run[0]).ToHashSet() : null;
         string baseline = reverse ? "LOP_DELETE_ROWS" : "LOP_INSERT_ROWS";
@@ -54,22 +55,34 @@ public static partial class RowDecoder
             // mismatched patches break the chain in either direction.
             bool found = slots.Remove(slot, out var prior);
             if (row.AllocationId is not long id) continue;
-            if (row.Operation == baseline && result[i].DecodeStatus == "Decoded")
+            bool needsLob = reverse && row.Operation == "LOP_DELETE_ROWS" && !row.IsCompensation &&
+                row.Context is "LCX_HEAP" or "LCX_MARK_AS_GHOST" or "LCX_CLUSTERED" &&
+                row.Image != null && result[i].DecodeStatus != "Decoded" &&
+                row.Columns?.Any(c => c.Size == -1 && c.Type is "varchar" or "nvarchar") == true;
+            if (row.Operation == baseline && (result[i].DecodeStatus == "Decoded" || needsLob))
             {
-                slots[slot] = (id, row.Image!, reverse);
+                slots[slot] = (id, row.Image!, reverse, needsLob ? i : null);
                 continue;
             }
             if (!row.IsUpdate || result[i].DecodeStatus == "Decoded") continue;
             if (row.CurrentImage is { } image && current?.Contains(i) == true)
             {
-                prior = (id, image, false);
+                prior = (id, image, false, null);
                 found = true;
             }
             if (!found || prior.Allocation != id) continue;
             try
             {
-                result[i] = DecodeUpdate(row, prior.Image, out var next, reverse, prior.Deleted, history);
-                slots[slot] = (id, next, prior.Deleted);
+                var lob = history;
+                if (prior.PendingDelete != null && row.TransactionId != null && !row.IsCompensation)
+                {
+                    transactions ??= rows.ToLookup(r => r.TransactionId);
+                    lob = TextLobHistory.FromUpdate(row, transactions[row.TransactionId]);
+                }
+                result[i] = DecodeUpdate(row, prior.Image, out var next, reverse, prior.Deleted, lob);
+                if (prior.PendingDelete is int index)
+                    result[index] = Decode(rows[index], lob);
+                slots[slot] = (id, next, prior.Deleted, null);
             }
             catch (InvalidDataException ex) { result[i] = SkipUpdate(row, ex.Message); }
             catch (DecoderFallbackException) { result[i] = SkipUpdate(row, "Invalid text for the column encoding."); }
@@ -111,6 +124,7 @@ public static partial class RowDecoder
         var oldSql = new InsertSqlBuilder();
         var newSql = new InsertSqlBuilder();
         var oldValues = Parse(before, columns, oldSql, out var previous, row, history, true);
+        history?.ApplyReplacements();
         var newValues = Parse(after, columns, newSql, out var current, row, history, false);
         return row with
         {
