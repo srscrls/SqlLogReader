@@ -50,6 +50,6 @@ internal sealed class InsertSqlBuilder
     {
         if (table is null) return null;
         string match = string.Join("\n  AND ", predicates);
-        return $"DELETE FROM {table}\nWHERE {match};";
+        return $"DELETE TOP (1) FROM {table}\nWHERE {match};";
     }
 }

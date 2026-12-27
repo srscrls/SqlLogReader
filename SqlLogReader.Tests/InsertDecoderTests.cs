@@ -102,7 +102,7 @@ public class InsertDecoderTests
         Assert.Contains("SET IDENTITY_INSERT [Demo].[dbo].[Order] ON;", result.RedoSql);
         Assert.Contains("([Id], [A]]B])", result.RedoSql);
         Assert.Contains("VALUES (1, N'O''B');", result.RedoSql);
-        Assert.Equal("DELETE FROM [Demo].[dbo].[Order]\nWHERE [Id] = 1\n  AND [A]]B] = N'O''B';", result.UndoSql);
+        Assert.Equal("DELETE TOP (1) FROM [Demo].[dbo].[Order]\nWHERE [Id] = 1\n  AND [A]]B] = N'O''B';", result.UndoSql);
     }
 
     [Theory]
