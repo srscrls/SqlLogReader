@@ -62,7 +62,8 @@ public sealed class TransactionLogReader : ITransactionLogReader
         using var metadata = connection.CreateCommand();
         metadata.CommandText = """
             SELECT a.allocation_unit_id, c.column_id, c.name,
-                   TYPE_NAME(c.system_type_id), c.max_length, c.is_nullable
+                   TYPE_NAME(c.system_type_id), c.max_length, c.is_nullable,
+                   CONVERT(int, COLLATIONPROPERTY(c.collation_name, 'CodePage'))
             FROM sys.allocation_units a
             JOIN sys.partitions p ON p.hobt_id = a.container_id
             JOIN sys.tables t ON t.object_id = p.object_id
@@ -87,7 +88,8 @@ public sealed class TransactionLogReader : ITransactionLogReader
             if (!layouts.TryGetValue(id, out var columns))
                 layouts[id] = columns = new();
             columns.Add(new(schema.GetInt32(1), schema.GetString(2),
-                schema.IsDBNull(3) ? "unknown" : schema.GetString(3), schema.GetInt16(4), schema.GetBoolean(5)));
+                schema.IsDBNull(3) ? "unknown" : schema.GetString(3), schema.GetInt16(4), schema.GetBoolean(5),
+                schema.IsDBNull(6) ? null : schema.GetInt32(6)));
         }
         return rows.Select(r => r.Image != null && r.AllocationId is long id && layouts.TryGetValue(id, out var columns)
             ? r with { Columns = columns } : r).ToArray();

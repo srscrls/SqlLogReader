@@ -10,4 +10,4 @@ public sealed record LogRecord(string Lsn, string? TransactionId, string? Operat
     public string? Details { get; init; }
 }
 
-public sealed record ColumnLayout(int Ordinal, string Name, string Type, int Size, bool Nullable);
+public sealed record ColumnLayout(int Ordinal, string Name, string Type, int Size, bool Nullable, int? CodePage = null);

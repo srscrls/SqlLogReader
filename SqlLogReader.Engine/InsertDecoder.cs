@@ -23,7 +23,17 @@ public static class InsertDecoder
             return record with { Details = Parse(bytes, columns), DecodeStatus = "Decoded" };
         }
         catch (InvalidDataException ex) { return Skip(ex.Message); }
-        catch (DecoderFallbackException) { return Skip("Invalid UTF-16 data."); }
+        catch (DecoderFallbackException) { return Skip("Invalid text for the column encoding."); }
+    }
+
+    private static Encoding VarcharEncoding(ColumnLayout column)
+    {
+        if (column.CodePage == 65001) return new UTF8Encoding(false, true);
+        if (column.CodePage is int page && page > 0 &&
+            CodePagesEncodingProvider.Instance.GetEncoding(page,
+                EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback) is Encoding encoding)
+            return encoding;
+        throw new InvalidDataException($"Missing or unsupported code page for {column.Name}.");
     }
 
     private static void Require(bool valid, string message)
@@ -63,20 +73,22 @@ public static class InsertDecoder
             bool missing = (data[bitmap + i / 8] & (1 << (i % 8))) != 0;
             Require(!missing || col.Nullable, "Unexpected NULL in a required column.");
             string value = "NULL";
-            if (col.Type is "nvarchar" or "varbinary")
+            if (col.Type is "nvarchar" or "varchar" or "varbinary")
             {
                 Require(col.Size > 0, "MAX columns are unsupported.");
-                // Trailing NULL variable columns may have no offset entry.
+                // Trailing zero-byte values can omit offsets. The bitmap distinguishes NULL from empty.
                 int end = variable < stored ? Word(offsets + 2 * variable) : start;
-                Require(variable < stored || missing, "Missing variable column offset.");
                 variable++;
                 Require(end < 0x8000 && end >= start && end <= data.Length && end - start <= col.Size,
                     "Invalid variable offset or off-row value.");
                 Require(!missing || end == start, "Unexpected data for NULL column.");
                 if (!missing)
-                    value = col.Type == "nvarchar"
-                        ? JsonSerializer.Serialize(Unicode.GetString(data, start, end - start))
-                        : "0x" + Convert.ToHexString(data.AsSpan(start, end - start));
+                    value = col.Type switch
+                    {
+                        "nvarchar" => JsonSerializer.Serialize(Unicode.GetString(data, start, end - start)),
+                        "varchar" => JsonSerializer.Serialize(VarcharEncoding(col).GetString(data, start, end - start)),
+                        _ => "0x" + Convert.ToHexString(data.AsSpan(start, end - start))
+                    };
                 start = end;
             }
             else
