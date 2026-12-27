@@ -22,6 +22,46 @@ public class UpdateDecoderTests
     };
 
     [Fact]
+    public void ReversesDemoNameChangeWithoutInsert()
+    {
+        var change = Update with
+        {
+            Columns = [new(1, "Id", "int", 4, false), new(2, "Name", "nvarchar", 80, true),
+                new(3, "Quantity", "smallint", 2, true), new(4, "Payload", "varbinary", 16, true)],
+            CurrentImage = Convert.FromHexString("30000A0065000000FEFF04000002001B001D004800610072006900CAFE"),
+            Modification = new(15, 15, Convert.FromHexString("1F0021004300610072006C006F0073"),
+                Convert.FromHexString("1B001D0048006100720069"))
+        };
+        var row = RowDecoder.DecodeSample([change])[0];
+        Assert.Equal("UPDATE TOP (1) [dbo].[Sample]\nSET [Name] = N'Hari'\nWHERE [Id] = 101\n  AND [Name] = N'Carlos'\n  AND [Quantity] = -2\n  AND [Payload] = 0xCAFE;", row.RedoSql);
+        Assert.Equal("UPDATE TOP (1) [dbo].[Sample]\nSET [Name] = N'Carlos'\nWHERE [Id] = 101\n  AND [Name] = N'Hari'\n  AND [Quantity] = -2\n  AND [Payload] = 0xCAFE;", row.UndoSql);
+    }
+
+    [Fact]
+    public void MismatchedCurrentValueStopsReverseReplay()
+    {
+        var latest = Update with { CurrentImage = Insert.Image };
+        var results = RowDecoder.DecodeSample([Update, latest]);
+        Assert.Contains("Logged new bytes", results[1].Details);
+        Assert.All(results, row =>
+        {
+            Assert.Null(row.RedoSql);
+            Assert.Null(row.UndoSql);
+        });
+    }
+
+    [Theory]
+    [InlineData("LOP_DELETE_ROWS")]
+    [InlineData("LOP_MODIFY_COLUMNS")]
+    [InlineData("LOP_FORMAT_PAGE")]
+    public void LaterChangesBlockReverseLookup(string operation)
+    {
+        var update = Update with { CurrentImage = Convert.FromHexString("10000C00010000006E000000030004") };
+        var results = RowDecoder.DecodeSample([update, Update with { Operation = operation }]);
+        Assert.Equal("Skipped", results[0].DecodeStatus);
+    }
+
+    [Fact]
     public void MatchesSourceValuesInEachDirection()
     {
         var result = RowDecoder.DecodeSample([Insert, Update])[1];

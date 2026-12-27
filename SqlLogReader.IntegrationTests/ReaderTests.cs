@@ -48,6 +48,18 @@ public class ReaderTests
         Assert.Contains("SET [Amount] = 110", changes[0].RedoSql);
         Assert.Contains("SET [Name] = N'Frank'", changes[1].RedoSql);
 
+        // Simulate the INSERT falling outside the active log window.
+        var tail = sample.SkipWhile(r => r.Lsn != changes[0].Lsn).ToArray();
+        await CurrentRowReader.AttachAsync(connection, transaction, tail, default);
+        var reversed = RowDecoder.DecodeSample(tail);
+        foreach (var expected in changes)
+        {
+            var actual = Assert.Single(reversed, r => r.Lsn == expected.Lsn);
+            Assert.Contains("Reconstructed from current row", actual.Details);
+            Assert.Equal(expected.RedoSql, actual.RedoSql);
+            Assert.Equal(expected.UndoSql, actual.UndoSql);
+        }
+
         // Execute only these previews for the isolated, generated test table.
         foreach (var change in changes.Reverse())
         {

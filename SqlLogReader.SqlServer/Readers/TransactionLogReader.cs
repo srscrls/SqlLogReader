@@ -70,7 +70,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
         }
         await reader.CloseAsync().ConfigureAwait(false);
         rows.Reverse();
-        var ids = rows.Where(r => r.Image != null && r.AllocationId.HasValue)
+        var ids = rows.Where(r => (r.Image != null || r.Modification != null) && r.AllocationId.HasValue)
             .Select(r => r.AllocationId!.Value).Distinct().ToArray();
         if (ids.Length == 0) return rows;
 
@@ -113,7 +113,11 @@ public sealed class TransactionLogReader : ITransactionLogReader
                 schema.IsDBNull(3) ? "unknown" : schema.GetString(3), schema.GetInt16(4), schema.GetBoolean(5),
                 schema.IsDBNull(6) ? null : schema.GetInt32(6), schema.GetBoolean(7)));
         }
-        return rows.Select(r => (r.Image != null || r.Modification != null) && r.AllocationId is long id && layouts.TryGetValue(id, out var columns)
+        await schema.CloseAsync().ConfigureAwait(false);
+        var sample = rows.Select(r => (r.Image != null || r.Modification != null) && r.AllocationId is long id && layouts.TryGetValue(id, out var columns)
             ? r with { Columns = columns, QualifiedTable = tables.GetValueOrDefault(id) } : r).ToArray();
+        if (!insertsOnly)
+            await CurrentRowReader.AttachAsync(connection, transaction, sample, cancellationToken).ConfigureAwait(false);
+        return sample;
     }
 }

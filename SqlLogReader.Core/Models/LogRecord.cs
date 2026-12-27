@@ -6,6 +6,7 @@ public sealed record LogRecord(string Lsn, string? TransactionId, string? Operat
     public long? AllocationId { get; init; }
     public byte[]? Image { get; init; }
     public RowModification? Modification { get; init; }
+    public byte[]? CurrentImage { get; init; }
     public IReadOnlyList<ColumnLayout>? Columns { get; init; }
     public string? DecodeStatus { get; init; }
     public string? QualifiedTable { get; init; }

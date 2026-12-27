@@ -48,10 +48,25 @@ public static partial class RowDecoder
                 catch (DecoderFallbackException) { result[i] = SkipUpdate(row, "Invalid text for the column encoding."); }
             }
         }
+        foreach (var run in UpdateHistory.MissingInserts(rows))
+        {
+            if (rows[run[0]].CurrentImage is not { } image) continue;
+            foreach (int i in run)
+            {
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    result[i] = DecodeUpdate(rows[i], image, out var previous, reverse: true);
+                    image = previous;
+                }
+                catch (InvalidDataException ex) { result[i] = SkipUpdate(rows[i], ex.Message); break; }
+                catch (DecoderFallbackException) { result[i] = SkipUpdate(rows[i], "Invalid text for the column encoding."); break; }
+            }
+        }
         return result;
     }
 
-    private static LogRecord DecodeUpdate(LogRecord row, byte[] before, out byte[] after)
+    private static LogRecord DecodeUpdate(LogRecord row, byte[] source, out byte[] target, bool reverse = false)
     {
         if (row.Context is not ("LCX_HEAP" or "LCX_CLUSTERED") ||
             row.Modification is not { } patch || row.Columns is not { Count: > 0 } columns ||
@@ -59,17 +74,22 @@ public static partial class RowDecoder
             throw new InvalidDataException("Missing modification data or unsupported row layout.");
 
         int offset = patch.Offset;
-        Require(offset >= 0 && patch.Size == patch.OldBytes.Length && offset <= before.Length - patch.Size &&
-            before.AsSpan(offset, patch.Size).SequenceEqual(patch.OldBytes),
-            "Logged old bytes or modification bounds do not match the earlier row.");
-        after = [.. before.AsSpan(0, offset), .. patch.NewBytes, .. before.AsSpan(offset + patch.Size)];
+        var expected = reverse ? patch.NewBytes : patch.OldBytes;
+        var replacement = reverse ? patch.OldBytes : patch.NewBytes;
+        Require(offset >= 0 && patch.Size == patch.OldBytes.Length && offset <= source.Length - expected.Length &&
+            (!reverse || expected.Length > 0) && source.AsSpan(offset, expected.Length).SequenceEqual(expected),
+            reverse ? "Logged new bytes or bounds do not match the reconstructed row."
+                    : "Logged old bytes or modification bounds do not match the earlier row.");
+        target = [.. source.AsSpan(0, offset), .. replacement, .. source.AsSpan(offset + expected.Length)];
+        var (before, after) = reverse ? (target, source) : (source, target);
         var oldSql = new InsertSqlBuilder();
         var newSql = new InsertSqlBuilder();
         var oldValues = Parse(before, columns, oldSql);
         var newValues = Parse(after, columns, newSql);
         return row with
         {
-            DecodeStatus = "Decoded", Details = $"Before\n{oldValues}\nAfter\n{newValues}",
+            DecodeStatus = "Decoded", Details = (reverse ? "Reconstructed from current row\n" : "") +
+                $"Before\n{oldValues}\nAfter\n{newValues}",
             RedoSql = oldSql.Update(table, newSql), UndoSql = newSql.Update(table, oldSql)
         };
     }

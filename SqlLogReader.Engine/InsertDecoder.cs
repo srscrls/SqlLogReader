@@ -19,7 +19,7 @@ public static partial class RowDecoder
     {
         if (record.Operation == "LOP_MODIFY_ROW")
             return SkipUpdate(record, record.Context is "LCX_HEAP" or "LCX_CLUSTERED"
-                ? "No matching earlier row image in this sample. Try increasing the row limit."
+                ? "No usable INSERT or verified current row. Try increasing the row limit."
                 : "Not a heap or clustered data row.");
         if (record.Operation is not ("LOP_INSERT_ROWS" or "LOP_DELETE_ROWS")) return record;
         bool deleting = record.Operation == "LOP_DELETE_ROWS";
