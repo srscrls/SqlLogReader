@@ -44,7 +44,6 @@ public class ReaderTests
         Assert.False(string.IsNullOrWhiteSpace(insert.Username));
         Assert.All(transaction, r => Assert.Equal("Rolled back", r.TransactionStatus));
         Assert.All(transaction, r => Assert.Equal(insert.Username, r.Username));
-        Assert.False(insert.IsSystemTransaction);
         var commands = LogCommand.Group(transaction);
         Assert.Equal(new[] { "INSERT", "UPDATE", "DELETE", "INSERT", "UPDATE", "DELETE" },
             commands.Select(c => c.Name));
@@ -74,7 +73,7 @@ public class ReaderTests
             settings.TrustServerCertificate, default, true, path,
             new LogFilter(Table: "dbo.LogReaderInsertDemo", TransactionId: insert.TransactionId!,
                 From: insert.BeginTime, Until: insert.BeginTime.Value.AddMilliseconds(1), TransactionStatus: "Rolled back",
-                Username: insert.Username.Split('\\').Last().ToUpperInvariant(), HideZero: true, HideSystem: true));
+                Username: insert.Username.Split('\\').Last().ToUpperInvariant()));
         Assert.Equal(2, filtered.Count);
         Assert.All(filtered, r => Assert.Equal("LOP_INSERT_ROWS", r.Operation));
         Assert.All(filtered, r => Assert.Equal(insert.BeginTime, r.BeginTime));
@@ -266,8 +265,7 @@ public class ReaderTests
             """;
         await command.ExecuteNonQueryAsync();
         var sample = await TransactionLogReader.ReadSampleAsync(connection, transaction, 1000, false, default,
-            filter: new(Table: name, HideZero: true, HideSystem: true));
-        Assert.DoesNotContain(sample, r => r.IsSystemTransaction || r.TransactionId == "0000:00000000");
+            filter: new(Table: name));
         var changes = LogCommand.Group(RowDecoder.DecodeSample(sample)).Select(c => c.Row).ToArray();
         Assert.Equal(3, changes.Length);
         Assert.Equal($"INSERT INTO [dbo].[{name}] ([Tenant], [Qty]) VALUES (7, 2);",

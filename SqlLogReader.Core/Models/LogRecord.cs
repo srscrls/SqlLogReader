@@ -10,7 +10,9 @@ public sealed record LogRecord(string Lsn, string? TransactionId, string? Operat
     public string? TableName { get; init; }
     public int? IndexId { get; init; }
     public string? IndexName { get; init; }
-    public bool IsSystemTransaction { get; init; }
+    public string? Catalog { get; init; }
+    public string? ObjectSchema { get; init; }
+    public int? DatabaseCodePage { get; init; }
     public bool IsCompensation { get; init; }
     public long? ChangeSequence { get; init; }
     // Newest first within the physical page, numbered before SQL filtering.

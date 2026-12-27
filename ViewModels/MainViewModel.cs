@@ -22,6 +22,7 @@ public partial class MainViewModel : ObservableObject
 
     [ObservableProperty] private ListCollectionView rows = new(Array.Empty<LogRecord>());
     [ObservableProperty] private ListCollectionView commands = new(Array.Empty<LogCommand>());
+    [ObservableProperty] private ListCollectionView ddl = new(Array.Empty<DdlOperation>());
     [ObservableProperty] private string visibleCount = "0 of 0";
     [ObservableProperty] private int selectedView;
     [ObservableProperty] private LogCommand? selectedCommand;
@@ -44,20 +45,22 @@ public partial class MainViewModel : ObservableObject
 
     partial void OnSelectedViewChanged(int value)
     {
-        if (value == 0 && RelatedOnly) ShowAll();
+        if (value != 1 && RelatedOnly) ShowAll();
         UpdateCount();
     }
 
     private void UpdateCount()
     {
-        var view = SelectedView == 1 ? Rows : Commands;
+        var view = SelectedView switch { 1 => Rows, 2 => Ddl, _ => Commands };
         VisibleCount = $"{view.Count:N0} of {((Array)view.SourceCollection).Length:N0}";
         OnPropertyChanged(nameof(CommandHeader));
         OnPropertyChanged(nameof(LogHeader));
+        OnPropertyChanged(nameof(DdlHeader));
         UpdateNavigation();
     }
 
     public string CommandHeader => $"Commands ({Commands.Count:N0})";
+    public string DdlHeader => $"DDL operations ({Ddl.Count:N0})";
     public string LogHeader => $"{(RelatedOnly ? "Related log entries" : "All log entries")} ({Rows.Count:N0})";
     public bool CanGoBack => SelectedCommand != null && Commands.IndexOf(SelectedCommand) > 0;
     public bool CanGoForward
@@ -121,6 +124,11 @@ public partial class MainViewModel : ObservableObject
             // Related entries include index maintenance even when the grid shows UPDATE only.
             Rows.Filter = item => relatedLsns?.Contains(((LogRecord)item).Lsn) ?? filter.Matches((LogRecord)item);
             Commands.Filter = item => filter.Matches(((LogCommand)item).Row);
+            Ddl.Filter = item =>
+            {
+                var op = (DdlOperation)item;
+                return filter.Matches(op.Row with { TableName = op.ObjectName });
+            };
             GridError = "";
         }
         catch (FormatException ex)
@@ -128,6 +136,7 @@ public partial class MainViewModel : ObservableObject
             GridError = ex.Message;
             Rows.Filter = _ => false;
             Commands.Filter = _ => false;
+            Ddl.Filter = _ => false;
         }
         if (SelectedCommand != null && !Commands.Contains(SelectedCommand)) SelectedCommand = null;
         UpdateCount();
@@ -159,6 +168,7 @@ public partial class MainViewModel : ObservableObject
         SelectedCommand = null;
         Rows = new(Array.Empty<LogRecord>());
         Commands = new(Array.Empty<LogCommand>());
+        Ddl = new(Array.Empty<DdlOperation>());
         ShowAll();
         string? path = UseBackup ? BackupPath.Trim() : null;
         string source = path == null ? "Live log" : "Log backup";
@@ -168,18 +178,20 @@ public partial class MainViewModel : ObservableObject
             var result = await reader.ReadAsync(Server, Database, limit, TrustServerCertificate, token,
                 backupPath: path, filter: filter);
             token.ThrowIfCancellationRequested();
-            var (decoded, groups) = await Task.Run(() =>
+            var (decoded, groups, operations) = await Task.Run(() =>
             {
                 var records = RowDecoder.DecodeSample(result, token);
-                return (records, LogCommand.Group(records));
+                return (records, LogCommand.Group(records), DdlDecoder.Decode(result));
             }, token);
             token.ThrowIfCancellationRequested();
             Rows = new(decoded);
             Commands = new(groups);
+            Ddl = new(operations);
+            if (filter.Operation == "DDL") SelectedView = 2;
             appliedSql = summary;
             OnPropertyChanged(nameof(FilterSummary));
             ApplyGridFilter();
-            Status = $"{source} · {decoded.Length:N0} entries · {LogSummary.CountTransactionIds(decoded):N0} transaction IDs · {groups.Length:N0} row changes · {groups.Count(g => g.Row.CommandSql != null):N0} reconstructed · {timer.Elapsed.TotalSeconds:0.00}s";
+            Status = $"{source} · {decoded.Length:N0} entries · {LogSummary.CountTransactionIds(decoded):N0} transaction IDs · {groups.Length:N0} row changes · {groups.Count(g => g.Row.CommandSql != null):N0} reconstructed · {operations.Length:N0} DDL operations · {timer.Elapsed.TotalSeconds:0.00}s";
         }
         catch (Exception) when (token.IsCancellationRequested)
         {

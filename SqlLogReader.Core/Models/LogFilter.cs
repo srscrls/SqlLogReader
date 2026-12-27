@@ -3,8 +3,7 @@ using System.Globalization;
 namespace SqlLogReader.Core.Models;
 
 public sealed record LogFilter(string Operation = "", string Table = "", string TransactionId = "",
-    DateTime? From = null, DateTime? Until = null, string TransactionStatus = "", string Username = "",
-    bool HideZero = false, bool HideSystem = false)
+    DateTime? From = null, DateTime? Until = null, string TransactionStatus = "", string Username = "")
 {
     public static DateTime? ParseTime(string value)
     {
@@ -18,9 +17,7 @@ public sealed record LogFilter(string Operation = "", string Table = "", string 
     public bool Matches(LogRecord row)
     {
         const StringComparison comparison = StringComparison.OrdinalIgnoreCase;
-        return (!HideZero || row.TransactionId != "0000:00000000") &&
-            (!HideSystem || !row.IsSystemTransaction) &&
-            (Operation.Length == 0 || (Operation == "UPDATE" ? row.IsUpdate :
+        return (Operation.Length == 0 || (Operation == "DDL" && row.Catalog != null) || (Operation == "UPDATE" ? row.IsUpdate :
                 string.Equals(row.Operation, Operation, comparison))) &&
             (TransactionId.Length == 0 || string.Equals(row.TransactionId, TransactionId, comparison)) &&
             (TransactionStatus.Length == 0 || string.Equals(row.TransactionStatus, TransactionStatus, comparison)) &&

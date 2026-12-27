@@ -92,13 +92,6 @@ public sealed class TransactionLogReader : ITransactionLogReader
                               ELSE 0 END) OVER (PARTITION BY [Transaction ID])
                     WHEN 3 THEN N'Rolled back' WHEN 2 THEN N'Committed'
                     WHEN 1 THEN N'Open' ELSE N'Unknown' END AS TransactionStatus,
-                -- Classify known internal work at BEGIN. An unresolved login alone is insufficient.
-                MAX(CASE WHEN [Operation] = 'LOP_BEGIN_XACT' AND
-                    ([Xact Type] = 3 OR [Transaction Name] LIKE N'QDS %'
-                     OR [Transaction Name] IN (N'GhostCleanupTask', N'UpdateQPStats', N'AutoCreateQPStats',
-                         N'Backup:CommitDifferentialBase', N'ShrinkD', N'Allocate Root')
-                     OR ([Transaction SID] IS NULL AND [SPID] BETWEEN 1 AND 49))
-                    THEN 1 ELSE 0 END) OVER (PARTITION BY [Transaction ID]) AS IsSystem,
                 CONVERT(int, [Flag Bits]) & 1 AS Compensation,
                 COUNT_BIG(CASE WHEN [Operation] IN ('LOP_INSERT_ROWS','LOP_DELETE_ROWS','LOP_MODIFY_ROW','LOP_MODIFY_COLUMNS')
                     AND [Context] IN ('LCX_HEAP','LCX_CLUSTERED','LCX_INDEX_LEAF','LCX_MARK_AS_GHOST') THEN 1 END)
@@ -113,13 +106,21 @@ public sealed class TransactionLogReader : ITransactionLogReader
                 JOIN sys.indexes i ON i.object_id = p.object_id AND i.index_id = p.index_id
                 WHERE a.type IN (1, 3)
             )
-            SELECT TOP (@limit) h.*, n.TableName, n.index_id, n.IndexName
+            SELECT TOP (@limit) h.*, n.TableName, n.index_id, n.IndexName, cat.Catalog,
+                CONVERT(int, COLLATIONPROPERTY(CONVERT(nvarchar(128), DATABASEPROPERTYEX(DB_NAME(), 'Collation')), 'CodePage')),
+                CASE WHEN cat.Catalog = 'sysschobjs' THEN
+                    SCHEMA_NAME(TRY_CONVERT(int, CONVERT(binary(4), REVERSE(SUBSTRING(h.ImageBytes,9,4))))) END
             FROM history h LEFT JOIN names n ON n.allocation_unit_id = h.AllocUnitId
-            WHERE (@operation = N'' OR [Operation] = @operation OR
+            -- Backup rows can have an empty AllocUnitName. Resolve the catalog allocation by ID.
+            LEFT JOIN (
+                SELECT a.allocation_unit_id, OBJECT_NAME(p.object_id) AS Catalog
+                FROM sys.partitions p JOIN sys.allocation_units a
+                    ON a.container_id = CASE WHEN a.type = 2 THEN p.partition_id ELSE p.hobt_id END
+                WHERE p.index_id = 1 AND p.object_id IN (OBJECT_ID('sys.sysobjvalues'), OBJECT_ID('sys.sysschobjs'))
+            ) cat ON cat.allocation_unit_id = h.AllocUnitId
+            WHERE (@operation = N'' OR [Operation] = @operation OR (@operation = 'DDL' AND cat.Catalog IS NOT NULL) OR
                    (@operation = N'UPDATE' AND [Operation] IN ('LOP_MODIFY_ROW','LOP_MODIFY_COLUMNS')))
               AND (@tx = N'' OR LOWER([Transaction ID]) = LOWER(@tx))
-              AND (@hideZero = 0 OR [Transaction ID] IS NULL OR [Transaction ID] <> '0000:00000000')
-              AND (@hideSystem = 0 OR IsSystem = 0)
               AND (@status = N'' OR TransactionStatus = @status)
               AND (@username = N'' OR CHARINDEX(@username, h.Username COLLATE Latin1_General_100_CI_AS) > 0)
               AND (@table = N'' OR CHARINDEX(LOWER(@table), LOWER(n.TableName)) > 0
@@ -130,8 +131,6 @@ public sealed class TransactionLogReader : ITransactionLogReader
             """;
         command.Parameters.Add("@limit", SqlDbType.Int).Value = limit;
         command.Parameters.Add("@live", SqlDbType.Bit).Value = backupPath == null;
-        command.Parameters.Add("@hideZero", SqlDbType.Bit).Value = filter.HideZero;
-        command.Parameters.Add("@hideSystem", SqlDbType.Bit).Value = filter.HideSystem;
         command.Parameters.Add("@operation", SqlDbType.NVarChar, -1).Value = insertsOnly ? "LOP_INSERT_ROWS" : filter.Operation;
         command.Parameters.Add("@table", SqlDbType.NVarChar, -1).Value = filter.Table;
         command.Parameters.Add("@tx", SqlDbType.NVarChar, -1).Value = filter.TransactionId;
@@ -149,18 +148,20 @@ public sealed class TransactionLogReader : ITransactionLogReader
         {
             cancellationToken.ThrowIfCancellationRequested();
             rows.Add(new LogRecord(reader.GetString(0), Value(1), Value(2), Value(3),
-                string.IsNullOrWhiteSpace(Value(4)) ? Value(22) : Value(4), Value(5), Value(6), Value(7))
+                string.IsNullOrWhiteSpace(Value(4)) ? Value(21) ?? Value(24) : Value(4), Value(5), Value(6), Value(7))
             {
                 BeginTime = reader.IsDBNull(15) ? null : reader.GetDateTime(15),
                 PageSequence = reader.GetInt64(16),
                 Username = Value(17),
                 TransactionStatus = reader.GetString(18),
-                IsSystemTransaction = reader.GetInt32(19) == 1,
-                IsCompensation = !reader.IsDBNull(20) && reader.GetInt32(20) == 1,
-                ChangeSequence = reader.GetInt64(21),
-                TableName = Value(22),
-                IndexId = reader.IsDBNull(23) ? null : reader.GetInt32(23),
-                IndexName = Value(24),
+                IsCompensation = !reader.IsDBNull(19) && reader.GetInt32(19) == 1,
+                ChangeSequence = reader.GetInt64(20),
+                TableName = Value(21),
+                IndexId = reader.IsDBNull(22) ? null : reader.GetInt32(22),
+                IndexName = Value(23),
+                Catalog = Value(24),
+                DatabaseCodePage = reader.IsDBNull(25) ? null : reader.GetInt32(25),
+                ObjectSchema = Value(26),
                 AllocationId = reader.IsDBNull(8) ? null : Convert.ToInt64(reader.GetValue(8)),
                 Image = reader.IsDBNull(9) ? null : (byte[])reader.GetValue(9),
                 Modification = !reader.IsDBNull(14) || reader.IsDBNull(10) || reader.IsDBNull(11) || reader.IsDBNull(12) || reader.IsDBNull(13)
