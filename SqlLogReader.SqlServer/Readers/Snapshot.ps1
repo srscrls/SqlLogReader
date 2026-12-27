@@ -4,7 +4,7 @@ $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', '__PIPE__', [IO.Pipes.PipeDir
 $pipe.Connect(15000)
 $inputReader = [IO.StreamReader]::new($pipe, [Text.Encoding]::ASCII)
 $outputWriter = [IO.StreamWriter]::new($pipe, [Text.Encoding]::ASCII)
-$outputWriter.AutoFlush = $true
+$outputWriter.AutoFlush = $false
 $id = $null
 $status = 'OK'
 $results = [Collections.Generic.List[string]]::new()
@@ -13,7 +13,11 @@ try {
     $count = [int]$inputReader.ReadLine()
     if ($path -notmatch '^[a-z]:\\[^:]+\.ldf$' -or [IO.Path]::GetFullPath($path) -ne $path -or
         $count -lt 1 -or $count -gt 10000) { throw 'Invalid log request.' }
-    $requests = for ($i = 0; $i -lt $count; $i++) { $inputReader.ReadLine() }
+    $requests = for ($i = 0; $i -lt $count; $i++) {
+        $line = $inputReader.ReadLine()
+        if (!$line) { throw 'Incomplete snapshot request.' }
+        $line
+    }
     Add-Type -Namespace SqlLogReader -Name Native -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("kernel32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode,SetLastError=true)]
 public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string path,uint access,uint share,System.IntPtr security,uint disposition,uint flags,System.IntPtr template);
@@ -64,4 +68,5 @@ finally {
 }
 if ($status -eq 'OK') { foreach ($line in $results) { $outputWriter.WriteLine($line) } }
 $outputWriter.WriteLine($status)
+$outputWriter.Flush()
 $pipe.Dispose()

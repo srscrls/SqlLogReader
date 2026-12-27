@@ -62,7 +62,7 @@ internal sealed class LogMedia
     // On SQL Server 2025 the end of a log block stores the original first
     // byte of each 512-byte sector in reverse order. The slot array grows
     // backwards from the used length. Match both parts of the block LSN.
-    private void ScanBlocks(ReadOnlySpan<byte> bytes)
+    private void ScanBlocks(ReadOnlySpan<byte> bytes, ILookup<(uint, uint), string> indexByBlock)
     {
         while (bytes.Length >= RecordSize)
         {
@@ -78,15 +78,14 @@ internal sealed class LogMedia
                 used < 72 + slots * 2 + RecordSize) continue;
             var sequence = BitConverter.ToUInt32(block[12..]);
             var offset = BitConverter.ToUInt32(block[16..]);
-            foreach (var (lsn, item) in candidates)
+            if (!indexByBlock.Contains((sequence, offset))) continue;
+            var restored = block[..size].ToArray();
+            for (int pos = 512; pos < size; pos += 512)
+                restored[pos] = block[size - 1 - pos / 512];
+            foreach (var lsn in indexByBlock[(sequence, offset)])
             {
-                if (BitConverter.ToUInt32(item.Header, 4) != sequence ||
-                    BitConverter.ToUInt32(item.Header, 8) != offset) continue;
                 int slot = Convert.ToInt32(lsn.Split(':')[2], 16);
                 if (slot < 1 || slot > slots) continue;
-                var restored = block[..size].ToArray();
-                for (int pos = 512; pos < size; pos += 512)
-                    restored[pos] = block[size - 1 - pos / 512];
                 int start = BitConverter.ToUInt16(restored, used - slot * 2);
                 if (start >= 72 && start + RecordSize <= used - slots * 2)
                     AcceptRestored(lsn, restored.AsSpan(start, RecordSize));
@@ -108,40 +107,6 @@ internal sealed class LogMedia
         else if (!tail.SequenceEqual(item.Missing)) item.Conflict = true;
     }
 
-    public void Scan(ReadOnlySpan<byte> bytes, string? lsn = null)
-    {
-        foreach (var (key, item) in candidates)
-        {
-            if (lsn != null && key != lsn) continue;
-            var remaining = bytes;
-            while (remaining.Length >= RecordSize)
-            {
-                int index = remaining.IndexOf(item.Header.AsSpan(0, 24));
-                if (index < 0 || index > remaining.Length - RecordSize) break;
-                var record = remaining.Slice(index, RecordSize);
-                remaining = remaining[(index + 1)..];
-                if (!Matches(record, item)) continue;
-                Save(item, record[Tail..]);
-            }
-        }
-    }
-
-    // The on-disk sector stamp replaces a byte at a fixed phase every 512
-    // bytes. Keep SQL Server's restored prefix. Never guess a stamped tail.
-    private static bool Matches(ReadOnlySpan<byte> record, Candidate item)
-    {
-        int phase = -1, count = 0;
-        for (int i = 0; i < Tail; i++)
-        {
-            byte expected = i < Payload ? item.Header[i] : item.Data[i - Payload];
-            if (record[i] == expected) continue;
-            if (phase < 0) phase = i % 512;
-            if (i % 512 != phase || record[i] != record[phase]) return false;
-            count++;
-        }
-        return count >= 2 && (phase - Tail % 512 + 512) % 512 >= RecordSize - Tail;
-    }
-
     public void ReadBackup(string path, CancellationToken token)
     {
         using var file = File.OpenRead(path);
@@ -149,11 +114,15 @@ internal sealed class LogMedia
         file.ReadExactly(magic);
         file.Position = 0;
         var window = new byte[2 * 65536];
+        var index = candidates.Keys.ToLookup(lsn =>
+        {
+            var parts = lsn.Split(':');
+            return (Convert.ToUInt32(parts[0], 16), Convert.ToUInt32(parts[1], 16));
+        });
         int carry = 0;
         void Consume(int size)
         {
-            ScanBlocks(window.AsSpan(0, carry + size));
-            Scan(window.AsSpan(0, carry + size));
+            ScanBlocks(window.AsSpan(0, carry + size), index);
             int next = Math.Min(65535, carry + size);
             Array.Copy(window, carry + size - next, window, 0, next);
             carry = next;

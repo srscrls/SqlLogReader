@@ -154,15 +154,16 @@ public partial class MainViewModel : ObservableObject
     private async Task ReadAsync(CancellationToken token)
     {
         if (string.IsNullOrWhiteSpace(Server) || string.IsNullOrWhiteSpace(Database)
-            || !int.TryParse(RowLimit, out var limit) || limit is < 1 or > 10000)
+            || !int.TryParse(RowLimit, out var limit) || limit < 1)
         {
-            Status = "Enter a server, a database and a row limit between 1 and 10,000.";
+            Status = "Enter a server, a database and a row limit of at least 1.";
             return;
         }
 
         LogFilter filter;
         try { filter = ReadFilter.Build(); }
         catch (FormatException ex) { Status = ex.Message; return; }
+        if (limit > filter.MaxRows) { Status = $"Maximum row limit for this SQL filter is {filter.MaxRows:N0}."; return; }
         if (UseBackup && string.IsNullOrWhiteSpace(BackupPath)) { Status = "Enter a SQL Server backup path."; return; }
         var summary = ReadFilter.Summary;
         var timer = System.Diagnostics.Stopwatch.StartNew();

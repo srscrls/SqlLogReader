@@ -5,6 +5,8 @@ namespace SqlLogReader.Core.Models;
 public sealed record LogFilter(string Operation = "", string Table = "", string TransactionId = "",
     DateTime? From = null, DateTime? Until = null, string TransactionStatus = "", string Username = "")
 {
+    public int MaxRows => Operation == "DDL" ? 100000 : 10000;
+
     public static DateTime? ParseTime(string value)
     {
         if (string.IsNullOrWhiteSpace(value)) return null;

@@ -43,7 +43,7 @@ internal static class VssReader
         token.ThrowIfCancellationRequested();
         string name = "SqlLogReader-" + Guid.NewGuid().ToString("N");
         await using var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1,
-            PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, 65536, 65536);
         using var resource = new StreamReader(typeof(VssReader).Assembly.GetManifestResourceStream(
             "SqlLogReader.SqlServer.Readers.Snapshot.ps1")!);
         // Only a generated pipe identifier enters the script. Paths and bytes are data.
@@ -61,11 +61,15 @@ internal static class VssReader
         if (await Task.WhenAny(connected, exit) == exit || !connected.IsCompletedSuccessfully)
             throw new IOException("The VSS helper could not connect.");
         using var input = new StreamReader(pipe, Encoding.ASCII, false, 4096, true);
-        using var output = new StreamWriter(pipe, Encoding.ASCII, 4096, true) { AutoFlush = true };
-        output.WriteLine(Convert.ToBase64String(Encoding.Unicode.GetBytes(path!)));
-        output.WriteLine(requests.Count);
+        var output = new StringBuilder();
+        output.AppendLine(Convert.ToBase64String(Encoding.Unicode.GetBytes(path!)));
+        output.AppendLine(requests.Count.ToString());
         foreach (var (lsn, offset) in requests)
-            output.WriteLine($"{offset} {media.Prefix(lsn)}");
+            output.AppendLine($"{offset} {media.Prefix(lsn)}");
+        // Send one batch. Per-line synchronous flushes can block while the
+        // elevated helper is still connecting and initializing its streams.
+        using var sendTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await pipe.WriteAsync(Encoding.ASCII.GetBytes(output.ToString()), sendTimeout.Token).ConfigureAwait(false);
         // Once started, let cleanup finish even when the user cancels.
         foreach (var lsn in requests.Keys)
         {

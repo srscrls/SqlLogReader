@@ -13,7 +13,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(server);
         ArgumentException.ThrowIfNullOrWhiteSpace(database);
-        if (limit is < 1 or > 10000)
+        if (limit < 1 || limit > (filter?.MaxRows ?? 10000))
             throw new ArgumentOutOfRangeException(nameof(limit));
 
         var settings = new SqlConnectionStringBuilder
@@ -141,7 +141,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
         command.Parameters.Add("@from", SqlDbType.DateTime2).Value = (object?)filter.From ?? DBNull.Value;
         command.Parameters.Add("@until", SqlDbType.DateTime2).Value = (object?)filter.Until ?? DBNull.Value;
         // Finding the newest LSNs can require scanning the entire backup.
-        command.CommandTimeout = backupPath == null ? 30 : 180;
+        command.CommandTimeout = limit > 10000 ? 600 : backupPath == null ? 30 : 180;
 
         var media = new LogMedia();
         var rows = new List<LogRecord>(limit);

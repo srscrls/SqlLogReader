@@ -6,7 +6,7 @@ namespace SqlLogReader.IntegrationTests;
 
 public class LogMediaTests
 {
-    private static (LogMedia Media, List<LogRecord> Rows, byte[] Record) Fixture(int phase = 264)
+    private static (LogMedia Media, List<LogRecord> Rows, byte[] Record) Fixture()
     {
         byte[] record = new byte[8116];
         BitConverter.GetBytes((ushort)8040).CopyTo(record, 66);
@@ -18,7 +18,6 @@ public class LogMediaTests
         };
         var media = new LogMedia();
         media.Add(row, record[..8000]);
-        for (int pos = phase; pos < record.Length; pos += 512) record[pos] = 64;
         return (media, [row], record);
     }
 
@@ -38,15 +37,16 @@ public class LogMediaTests
     [InlineData("stamp")]
     public void RejectsUncertainTail(string kind)
     {
-        var (media, rows, record) = Fixture(kind == "stamp" ? 410 : 264);
+        var (media, rows, record) = Fixture();
+        if (kind == "stamp") record[410] = 64;
         if (kind == "truncated") record = record[..^1];
         if (kind == "different") record[8075]++;
         if (kind == "conflict")
         {
-            media.Scan(record);
+            media.AcceptRestored("lsn", record);
             record[^1]++;
         }
-        media.Scan(record);
+        media.AcceptRestored("lsn", record);
         media.Apply(rows);
         Assert.Equal(8000, rows[0].Modification!.NewBytes.Length);
     }
@@ -56,7 +56,7 @@ public class LogMediaTests
     {
         var (media, rows, record) = Fixture();
         record[^1] = 99;
-        media.Scan(record);
+        media.AcceptRestored("lsn", record);
         media.Apply(rows);
         var payload = rows[0].Modification!.NewBytes;
         Assert.Equal(8040, payload.Length);

@@ -6,6 +6,36 @@ namespace SqlLogReader.Tests;
 public class ModuleFragmentTests
 {
     [Fact]
+    public void TwoLevelsRequireAllChildrenAndRebaseTheirOffsets()
+    {
+        var root = Convert.FromHexString(
+            "30001100017C7FC92B01000000000000000600C00200200038803801020000000400020001000000FE040000D03E0000BF02000001000000");
+        var parent = new LogRecord("1", "tx", "LOP_INSERT_ROWS", "LCX_TEXT_TREE", null, "0001:000002bf", "0", null)
+        {
+            Catalog = "sysobjvalues",
+            Image = Convert.FromHexString("080034000000FE04000000000200F50102000100" +
+                "681F000000000000BA02000001000000D03E000000000000BB02000001000000")
+        };
+        var tree = new ModuleFragments();
+        tree.Observe(parent);
+        var child = parent with
+        {
+            PageId = "0001:000002ba",
+            Image = Convert.FromHexString("080024000000FE04000000000200F50101000000681F0000000000001003000001000000")
+        };
+        tree.Observe(child);
+        Assert.Empty(tree.Pointers(root, "tx"));
+        tree.Observe(child with { PageId = "0001:000002bb" });
+        Assert.Empty(tree.Pointers(root, "tx")); // Duplicate leaf.
+        tree.Observe(child with
+        {
+            PageId = "0001:000002bb",
+            Image = Convert.FromHexString("080024000000FE04000000000200F50101000000681F0000000000001103000001000000")
+        });
+        Assert.Equal(new long[] { 8040, 16080 }, tree.Pointers(root, "tx").Select(p => p.End));
+    }
+
+    [Fact]
     public void DirectRootCanHaveHighFlagByte()
     {
         var root = Convert.FromHexString(
