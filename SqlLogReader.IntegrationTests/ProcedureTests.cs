@@ -6,7 +6,7 @@ using Xunit.Abstractions;
 
 namespace SqlLogReader.IntegrationTests;
 
-public class ProcedureTests(ITestOutputHelper output)
+public partial class ProcedureTests(ITestOutputHelper output)
 {
     private static readonly string[] Cases = ["Basic", "Unicode", "Logic", "Upsert", "OtherSchema", "Large", "Encrypted"];
     private static SqlConnection Connect() => new(new SqlConnectionStringBuilder
