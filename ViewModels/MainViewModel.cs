@@ -8,6 +8,7 @@ namespace SqlLogReader.ViewModels;
 
 public partial class MainViewModel(ITransactionLogReader reader) : ObservableObject
 {
+    [ObservableProperty] private bool insertsOnly;
     [ObservableProperty] private string server = "localhost";
     [ObservableProperty] private string database = "";
     [ObservableProperty] private string rowLimit = "1000";
@@ -29,10 +30,15 @@ public partial class MainViewModel(ITransactionLogReader reader) : ObservableObj
         Status = "Reading transaction log…";
         try
         {
-            var result = await reader.ReadAsync(Server, Database, limit, TrustServerCertificate, token);
+            var result = await reader.ReadAsync(Server, Database, limit, TrustServerCertificate, token, InsertsOnly);
             token.ThrowIfCancellationRequested();
-            Rows = result;
-            Status = $"{Rows.Count:N0} records · {LogSummary.CountTransactionIds(Rows):N0} distinct non-zero transaction IDs in sample";
+            Rows = await Task.Run(() => result.Select(row =>
+            {
+                token.ThrowIfCancellationRequested();
+                return InsertDecoder.Decode(row);
+            }).ToArray(), token);
+            token.ThrowIfCancellationRequested();
+            Status = $"{Rows.Count:N0} records · {LogSummary.CountTransactionIds(Rows):N0} transaction IDs · {Rows.Count(r => r.DecodeStatus == "Decoded")} decoded inserts";
         }
         catch (Exception) when (token.IsCancellationRequested)
         {

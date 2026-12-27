@@ -1,4 +1,13 @@
 namespace SqlLogReader.Core.Models;
 
 public sealed record LogRecord(string Lsn, string? TransactionId, string? Operation,
-    string? Context, string? AllocationUnit, string? PageId, string? SlotId, string? Length);
+    string? Context, string? AllocationUnit, string? PageId, string? SlotId, string? Length)
+{
+    public long? AllocationId { get; init; }
+    public byte[]? Image { get; init; }
+    public IReadOnlyList<ColumnLayout>? Columns { get; init; }
+    public string? DecodeStatus { get; init; }
+    public string? Details { get; init; }
+}
+
+public sealed record ColumnLayout(int Ordinal, string Name, string Type, int Size, bool Nullable);

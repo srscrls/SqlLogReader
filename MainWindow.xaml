@@ -35,8 +35,10 @@
                     <TextBlock Text="Row limit"/>
                     <TextBox Padding="6" Text="{Binding RowLimit, UpdateSourceTrigger=PropertyChanged}"/>
                 </StackPanel>
-                <CheckBox Grid.Row="1" Grid.ColumnSpan="3" Margin="0,12,0,0"
-                          Content="Trust server certificate (skip identity validation)"
+                <CheckBox Grid.Row="1" Grid.Column="1" Margin="0,12,0,0"
+                          Content="LOP_INSERT_ROWS only" IsChecked="{Binding InsertsOnly}"/>
+                <CheckBox Grid.Row="1" Grid.ColumnSpan="1" Margin="0,12,0,0"
+                          Content="Trust server certificate"
                           IsChecked="{Binding TrustServerCertificate}"/>
             </Grid>
             <StackPanel Orientation="Horizontal" Margin="0,14">
@@ -46,13 +48,21 @@
             </StackPanel>
         </StackPanel>
         <TextBlock DockPanel.Dock="Bottom" Text="{Binding Status}" Margin="0,12,0,0" TextWrapping="Wrap"/>
-        <DataGrid ItemsSource="{Binding Rows}" IsReadOnly="True" AutoGenerateColumns="False"
+        <StackPanel DockPanel.Dock="Bottom">
+            <TextBlock Margin="0,10,0,5" FontWeight="SemiBold"
+                       Text="Selected insert · interpreted using the current schema · commit status unknown"/>
+            <TextBox Height="120" IsReadOnly="True" FontFamily="Consolas" Padding="6"
+                     VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                     Text="{Binding SelectedItem.Details, ElementName=Records, Mode=OneWay}"/>
+        </StackPanel>
+        <DataGrid x:Name="Records" ItemsSource="{Binding Rows}" IsReadOnly="True" AutoGenerateColumns="False"
                   AlternatingRowBackground="#EFF6FC" GridLinesVisibility="None" HeadersVisibility="Column"
                   RowHeight="28" ColumnHeaderHeight="32" EnableRowVirtualization="True">
             <DataGrid.Columns>
                 <DataGridTextColumn Header="Current LSN" Binding="{Binding Lsn}" Width="190"/>
                 <DataGridTextColumn Header="Transaction ID" Binding="{Binding TransactionId}" Width="140"/>
                 <DataGridTextColumn Header="Operation" Binding="{Binding Operation}" Width="175"/>
+                <DataGridTextColumn Header="Decode" Binding="{Binding DecodeStatus}" Width="95"/>
                 <DataGridTextColumn Header="Context" Binding="{Binding Context}" Width="145"/>
                 <DataGridTextColumn Header="Allocation unit" Binding="{Binding AllocationUnit}" Width="225"/>
                 <DataGridTextColumn Header="Page ID" Binding="{Binding PageId}" Width="135"/>

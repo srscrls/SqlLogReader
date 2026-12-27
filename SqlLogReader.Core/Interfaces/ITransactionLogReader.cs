@@ -5,5 +5,5 @@ namespace SqlLogReader.Core.Interfaces;
 public interface ITransactionLogReader
 {
     Task<IReadOnlyList<LogRecord>> ReadAsync(string server, string database,
-        int limit, bool trustServerCertificate, CancellationToken cancellationToken);
+        int limit, bool trustServerCertificate, CancellationToken cancellationToken, bool insertsOnly = false);
 }

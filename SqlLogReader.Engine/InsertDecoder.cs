@@ -1,0 +1,109 @@
+using System.Buffers.Binary;
+using System.Text;
+using System.Text.Json;
+using SqlLogReader.Core.Models;
+
+namespace SqlLogReader.Engine;
+
+public static class InsertDecoder
+{
+    private static readonly Encoding Unicode = new UnicodeEncoding(false, false, true);
+
+    public static LogRecord Decode(LogRecord record)
+    {
+        if (record.Operation != "LOP_INSERT_ROWS") return record;
+        LogRecord Skip(string reason) => record with { DecodeStatus = "Skipped", Details = reason };
+        if (record.Context is not ("LCX_HEAP" or "LCX_CLUSTERED"))
+            return Skip("Not a heap or clustered data row.");
+        if (record.Image is not { Length: > 0 } bytes) return Skip("Missing RowLog Contents 0.");
+        if (record.Columns is not { Count: > 0 } columns)
+            return Skip("No supported current layout. Check metadata visibility, compression and index type.");
+        try
+        {
+            return record with { Details = Parse(bytes, columns), DecodeStatus = "Decoded" };
+        }
+        catch (InvalidDataException ex) { return Skip(ex.Message); }
+        catch (DecoderFallbackException) { return Skip("Invalid UTF-16 data."); }
+    }
+
+    private static void Require(bool valid, string message)
+    {
+        if (!valid) throw new InvalidDataException(message);
+    }
+
+    private static string Parse(byte[] data, IReadOnlyList<ColumnLayout> columns)
+    {
+        int Word(int offset)
+        {
+            Require(offset >= 0 && offset <= data.Length - 2, "Truncated record.");
+            return BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(offset));
+        }
+
+        Require(data.Length >= 7 && data[0] is 0x10 or 0x30 && data[1] == 0,
+            "Expected an ordinary uncompressed, unversioned primary record.");
+        int fixedEnd = Word(2);
+        Require(fixedEnd >= 4 && Word(fixedEnd) == columns.Count, "Column count or header mismatch.");
+        int bitmap = fixedEnd + 2;
+        int offsets = bitmap + (columns.Count + 7) / 8;
+        Require(offsets <= data.Length, "Truncated null bitmap.");
+        int stored = 0;
+        if (data[0] == 0x30)
+        {
+            stored = Word(offsets);
+            offsets += 2;
+        }
+        int start = offsets + stored * 2;
+        Require(start <= data.Length, "Truncated variable offset array.");
+        int position = 4, variable = 0;
+        var output = new StringBuilder();
+        for (int i = 0; i < columns.Count; i++)
+        {
+            var col = columns[i];
+            Require(col.Ordinal == i + 1, "Non-contiguous column IDs.");
+            bool missing = (data[bitmap + i / 8] & (1 << (i % 8))) != 0;
+            Require(!missing || col.Nullable, "Unexpected NULL in a required column.");
+            string value = "NULL";
+            if (col.Type is "nvarchar" or "varbinary")
+            {
+                Require(col.Size > 0, "MAX columns are unsupported.");
+                // Trailing NULL variable columns may have no offset entry.
+                int end = variable < stored ? Word(offsets + 2 * variable) : start;
+                Require(variable < stored || missing, "Missing variable column offset.");
+                variable++;
+                Require(end < 0x8000 && end >= start && end <= data.Length && end - start <= col.Size,
+                    "Invalid variable offset or off-row value.");
+                Require(!missing || end == start, "Unexpected data for NULL column.");
+                if (!missing)
+                    value = col.Type == "nvarchar"
+                        ? JsonSerializer.Serialize(Unicode.GetString(data, start, end - start))
+                        : "0x" + Convert.ToHexString(data.AsSpan(start, end - start));
+                start = end;
+            }
+            else
+            {
+                int size = col.Type switch
+                {
+                    "tinyint" => 1, "smallint" => 2, "int" => 4, "bigint" => 8,
+                    "uniqueidentifier" => 16,
+                    _ => throw new InvalidDataException($"Unsupported type {col.Type} ({col.Name}).")
+                };
+                Require(size == col.Size && position + size <= fixedEnd, "Fixed column layout mismatch.");
+                var span = data.AsSpan(position, size);
+                if (!missing)
+                    value = size switch
+                    {
+                        1 => span[0].ToString(),
+                        2 => BinaryPrimitives.ReadInt16LittleEndian(span).ToString(),
+                        4 => BinaryPrimitives.ReadInt32LittleEndian(span).ToString(),
+                        8 => BinaryPrimitives.ReadInt64LittleEndian(span).ToString(),
+                        _ => new Guid(span).ToString()
+                    };
+                position += size;
+            }
+            output.AppendLine($"{col.Name} ({col.Type}) = {value}");
+        }
+        Require(position == fixedEnd && stored <= variable && start == data.Length,
+            "Record length or column layout mismatch.");
+        return output.ToString();
+    }
+}
