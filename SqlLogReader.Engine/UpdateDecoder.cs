@@ -22,6 +22,7 @@ public static partial class RowDecoder
 
     private static void ReplayImages(IReadOnlyList<LogRecord> rows, LogRecord[] result, bool reverse, CancellationToken token)
     {
+        var history = reverse ? null : new TextLobHistory();
         var pages = new Dictionary<string, Dictionary<string, (long Allocation, byte[] Image, bool Deleted)>>();
         var sequences = new Dictionary<string, long>();
         var current = reverse ? UpdateHistory.MissingInserts(rows).Select(run => run[0]).ToHashSet() : null;
@@ -31,7 +32,8 @@ public static partial class RowDecoder
             int i = reverse ? rows.Count - 1 - step : step;
             token.ThrowIfCancellationRequested();
             var row = rows[i];
-            if (!reverse) result[i] = Decode(row);
+            history?.Observe(row);
+            if (!reverse) result[i] = Decode(row, history);
             if (row.PageId is not { Length: > 0 } page) continue;
             if (row.PageSequence is long sequence)
             {
@@ -66,7 +68,7 @@ public static partial class RowDecoder
             if (!found || prior.Allocation != id) continue;
             try
             {
-                result[i] = DecodeUpdate(row, prior.Image, out var next, reverse, prior.Deleted);
+                result[i] = DecodeUpdate(row, prior.Image, out var next, reverse, prior.Deleted, history);
                 slots[slot] = (id, next, prior.Deleted);
             }
             catch (InvalidDataException ex) { result[i] = SkipUpdate(row, ex.Message); }
@@ -74,7 +76,7 @@ public static partial class RowDecoder
         }
     }
 
-    private static LogRecord DecodeUpdate(LogRecord row, byte[] source, out byte[] target, bool reverse, bool deleted)
+    private static LogRecord DecodeUpdate(LogRecord row, byte[] source, out byte[] target, bool reverse, bool deleted, TextLobHistory? history)
     {
         if (row.Context is not ("LCX_HEAP" or "LCX_CLUSTERED") ||
             !row.HasChanges || row.Columns is not { Count: > 0 } columns ||
@@ -108,8 +110,8 @@ public static partial class RowDecoder
         var (before, after) = reverse ? (target, source) : (source, target);
         var oldSql = new InsertSqlBuilder();
         var newSql = new InsertSqlBuilder();
-        var oldValues = Parse(before, columns, oldSql, out var previous);
-        var newValues = Parse(after, columns, newSql, out var current);
+        var oldValues = Parse(before, columns, oldSql, out var previous, row, history, true);
+        var newValues = Parse(after, columns, newSql, out var current, row, history, false);
         return row with
         {
             DecodeStatus = "Decoded", Details = (deleted ? "Reconstructed from later DELETE\n" :

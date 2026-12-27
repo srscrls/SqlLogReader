@@ -34,7 +34,9 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
         $buffer = New-Object byte[] 65536
         $latin = [Text.Encoding]::GetEncoding(28591)
         foreach ($request in $requests) {
-            $offset, $prefix = $request.Split(' ')
+            $offset, $recordSize, $prefix = $request.Split(' ')
+            $recordSize = [int]$recordSize
+            if ($recordSize -notin 8116,16156,16184) { throw 'Invalid record length.' }
             $key = [Convert]::FromBase64String($prefix)
             if ($key.Length -ne 128) { throw 'Invalid record prefix.' }
             $file.Position = [long]$offset
@@ -52,8 +54,8 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
             }
             $length = $used
             $start = $latin.GetString($buffer,0,$length).IndexOf($latin.GetString($key),[StringComparison]::Ordinal)
-            if ($start -lt 0 -or $start + 8116 -gt $length) { $results.Add('-') }
-            else { $results.Add([Convert]::ToBase64String($buffer,$start,8116)) }
+            if ($start -lt 0 -or $start + $recordSize -gt $length) { $results.Add('-') }
+            else { $results.Add([Convert]::ToBase64String($buffer,$start,$recordSize)) }
         }
     } finally { $file.Dispose() }
 } catch { $status = 'ERROR ' + $_.Exception.Message }

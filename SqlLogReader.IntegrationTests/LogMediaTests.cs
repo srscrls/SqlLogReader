@@ -6,6 +6,34 @@ namespace SqlLogReader.IntegrationTests;
 
 public class LogMediaTests
 {
+    [Theory]
+    [InlineData(16156, false)]
+    [InlineData(16184, false)]
+    [InlineData(16184, true)]
+    public void ReplacementChecksBothPrefixesBeforeRestoringBothTails(int length, bool mismatch)
+    {
+        var record = new byte[length];
+        BitConverter.GetBytes((ushort)8040).CopyTo(record, 64);
+        BitConverter.GetBytes((ushort)8040).CopyTo(record, 66);
+        Array.Fill(record, (byte)65, 76, 8040);
+        Array.Fill(record, (byte)66, 8116, 8040);
+        var row = new LogRecord("1", "tx", "LOP_MODIFY_ROW", "LCX_TEXT_MIX", null, "p", "0", length.ToString())
+        {
+            Modification = new(14, 8040, record[76..8076], record[8116..16116])
+        };
+        var media = new LogMedia();
+        media.Add(row, record[..8000]);
+        if (mismatch) record[16115]++;
+        media.AcceptRestored("1", record);
+        var rows = new List<LogRecord> { row };
+        media.Apply(rows);
+        var change = rows[0].Modification!;
+        Assert.Equal(mismatch ? 8000 : 8040, change.OldBytes.Length);
+        Assert.Equal(mismatch ? 8000 : 8040, change.NewBytes.Length);
+        Assert.Equal(65, change.OldBytes[^1]);
+        Assert.Equal(66, change.NewBytes[^1]);
+    }
+
     private static (LogMedia Media, List<LogRecord> Rows, byte[] Record) Fixture()
     {
         byte[] record = new byte[8116];
@@ -26,7 +54,7 @@ public class LogMediaTests
     {
         var (media, rows, _) = Fixture();
         Assert.Single(media.Lsns);
-        media.LimitToModules(rows);
+        media.LimitToReferencedRows(rows);
         Assert.Empty(media.Lsns);
     }
 

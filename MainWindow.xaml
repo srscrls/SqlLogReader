@@ -134,7 +134,7 @@
                 <CheckBox Content="Trust server certificate" VerticalAlignment="Center" IsChecked="{Binding TrustServerCertificate}"/>
                 <CheckBox Content="Use VSS for large log records" IsChecked="{Binding UseVss}"
                           Margin="14,0,0,0" VerticalAlignment="Center"
-                          ToolTip="Local SQL Server only. Requests administrator access to temporarily snapshot the log volume when large procedure records need recovery.">
+                          ToolTip="Local SQL Server only. Requests administrator access to temporarily snapshot the log volume for large procedure or MAX text records." >
                     <CheckBox.Style>
                         <Style TargetType="CheckBox">
                             <Style.Triggers>

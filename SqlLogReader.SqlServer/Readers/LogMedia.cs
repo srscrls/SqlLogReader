@@ -3,32 +3,38 @@ using SqlLogReader.Core.Models;
 
 namespace SqlLogReader.SqlServer.Readers;
 
-// SQL Server 2025 LOP_MODIFY_ROW with an empty old value, a 76-byte
-// header and a full 8040-byte TEXT_MIX fragment. Other layouts stay incomplete.
+// SQL Server 2025 TEXT_MIX inserts and full-size replacements. SQL Server
+// returns only the first 8000 bytes of each 8040-byte field.
 internal sealed class LogMedia
 {
     internal const int RecordSize = 8116;
     private const int Payload = 76, Tail = Payload + 8000;
     private readonly Dictionary<string, Candidate> candidates = new();
 
-    private sealed class Candidate(byte[] header, byte[] data)
+    private sealed class Candidate(byte[] header, RowModification change, int size)
     {
         public readonly byte[] Header = header;
-        public readonly byte[] Data = data;
+        public readonly RowModification Change = change;
+        public readonly int Size = size;
         public byte[]? Missing;
         public bool Conflict;
     }
 
     public void Add(LogRecord row, byte[] header)
     {
-        if (row is { Catalog: "sysobjvalues", Context: "LCX_TEXT_MIX", Operation: "LOP_MODIFY_ROW",
-                Length: "8116", Modification: { Offset: 14, OldBytes.Length: 0, NewBytes.Length: 8000 } m }
-            && header.Length == 8000 && BitConverter.ToUInt16(header, 66) == 8040
-            && header.AsSpan(Payload).SequenceEqual(m.NewBytes.AsSpan(0, 8000 - Payload)))
-            candidates[row.Lsn] = new(header, m.NewBytes);
+        if (row is not { Context: "LCX_TEXT_MIX", Operation: "LOP_MODIFY_ROW",
+                Modification: { Offset: 14, NewBytes.Length: 8000 } m } ||
+            header.Length != 8000 || BitConverter.ToUInt16(header, 66) != 8040 ||
+            !int.TryParse(row.Length, out int size)) return;
+        bool insert = size == RecordSize && m.OldBytes.Length == 0 && m.Size == 0;
+        bool replace = size is 16156 or 16184 && m.OldBytes.Length == 8000 && m.Size == 8040 &&
+            BitConverter.ToUInt16(header, 64) == 8040;
+        if ((insert || replace) && header.AsSpan(Payload).SequenceEqual(
+                (insert ? m.NewBytes : m.OldBytes).AsSpan(0, 8000 - Payload)))
+            candidates[row.Lsn] = new(header, m, size);
     }
 
-    public void LimitToModules(IEnumerable<LogRecord> rows)
+    public void LimitToReferencedRows(IEnumerable<LogRecord> rows)
     {
         if (candidates.Count == 0) return;
         var trees = new ModuleFragments();
@@ -42,9 +48,12 @@ internal sealed class LogMedia
                 needed.Add((row.TransactionId, page, slot));
         }
         foreach (var row in rows)
-            if (!needed.Contains((row.TransactionId, row.PageId, row.SlotId))) candidates.Remove(row.Lsn);
+            if (!(row.Catalog == "sysobjvalues" && needed.Contains((row.TransactionId, row.PageId, row.SlotId))) &&
+                !(row.Catalog == null && row.TableName != null && row.IndexId is 0 or 1))
+                candidates.Remove(row.Lsn);
     }
 
+    public int Size(string lsn) => candidates[lsn].Size;
     public string Prefix(string lsn) => Convert.ToBase64String(candidates[lsn].Header, 0, 128);
 
     public IEnumerable<string> Lsns => candidates.Keys;
@@ -55,7 +64,14 @@ internal sealed class LogMedia
         {
             var row = rows[i];
             if (candidates.TryGetValue(row.Lsn, out var item) && !item.Conflict && item.Missing != null)
-                rows[i] = row with { Modification = row.Modification! with { NewBytes = [..item.Data, ..item.Missing] } };
+            {
+                var m = item.Change;
+                rows[i] = row with { Modification = m with
+                {
+                    OldBytes = m.Size == 0 ? [] : [..m.OldBytes, ..item.Missing.AsSpan(0, 40)],
+                    NewBytes = [..m.NewBytes, ..item.Missing.AsSpan(item.Missing.Length - 40)]
+                } };
+            }
         }
     }
 
@@ -87,8 +103,9 @@ internal sealed class LogMedia
                 int slot = Convert.ToInt32(lsn.Split(':')[2], 16);
                 if (slot < 1 || slot > slots) continue;
                 int start = BitConverter.ToUInt16(restored, used - slot * 2);
-                if (start >= 72 && start + RecordSize <= used - slots * 2)
-                    AcceptRestored(lsn, restored.AsSpan(start, RecordSize));
+                int length = Size(lsn);
+                if (start >= 72 && start + length <= used - slots * 2)
+                    AcceptRestored(lsn, restored.AsSpan(start, length));
             }
         }
     }
@@ -96,9 +113,12 @@ internal sealed class LogMedia
     public void AcceptRestored(string lsn, ReadOnlySpan<byte> record)
     {
         var item = candidates[lsn];
-        if (record.Length == RecordSize && record[..Payload].SequenceEqual(item.Header.AsSpan(0, Payload)) &&
-            record[Payload..Tail].SequenceEqual(item.Data))
-            Save(item, record[Tail..]);
+        var m = item.Change;
+        if (record.Length != item.Size || !record[..8000].SequenceEqual(item.Header) ||
+            !record.Slice(Payload + m.Size, 8000).SequenceEqual(m.NewBytes)) return;
+        if (m.Size == 0) Save(item, record[Tail..]);
+        else if (record[Payload..Tail].SequenceEqual(m.OldBytes))
+            Save(item, [..record.Slice(Tail, 40), ..record.Slice(Tail + m.Size, 40)]);
     }
 
     private static void Save(Candidate item, ReadOnlySpan<byte> tail)

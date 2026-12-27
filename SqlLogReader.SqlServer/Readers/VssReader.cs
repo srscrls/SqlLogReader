@@ -65,7 +65,7 @@ internal static class VssReader
         output.AppendLine(Convert.ToBase64String(Encoding.Unicode.GetBytes(path!)));
         output.AppendLine(requests.Count.ToString());
         foreach (var (lsn, offset) in requests)
-            output.AppendLine($"{offset} {media.Prefix(lsn)}");
+            output.AppendLine($"{offset} {media.Size(lsn)} {media.Prefix(lsn)}");
         // Send one batch. Per-line synchronous flushes can block while the
         // elevated helper is still connecting and initializing its streams.
         using var sendTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));

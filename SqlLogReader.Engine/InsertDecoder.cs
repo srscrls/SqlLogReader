@@ -15,7 +15,9 @@ public static partial class RowDecoder
 {
     private static readonly Encoding Unicode = new UnicodeEncoding(false, false, true);
 
-    public static LogRecord Decode(LogRecord record)
+    public static LogRecord Decode(LogRecord record) => Decode(record, null);
+
+    private static LogRecord Decode(LogRecord record, TextLobHistory? history)
     {
         if (record.IsUpdate && !record.HasChanges)
             return SkipUpdate(record, "Missing or unsupported modification data.");
@@ -35,7 +37,7 @@ public static partial class RowDecoder
         try
         {
             var sql = new InsertSqlBuilder();
-            var details = Parse(bytes, columns, sql, out var values);
+            var details = Parse(bytes, columns, sql, out var values, record, history, deleting);
             var insert = sql.Insert(record.QualifiedTable, restoreIdentity: deleting);
             var delete = sql.Delete(record.QualifiedTable);
             return record with
@@ -68,7 +70,8 @@ public static partial class RowDecoder
     private static DecodedValue[] Compare(IReadOnlyList<ColumnLayout> columns, string[]? before, string[]? after) =>
         columns.Select((c, i) => new DecodedValue(c.Name, c.Type, before?[i], after?[i])).ToArray();
 
-    private static string Parse(byte[] data, IReadOnlyList<ColumnLayout> columns, InsertSqlBuilder sql, out string[] values)
+    private static string Parse(byte[] data, IReadOnlyList<ColumnLayout> columns, InsertSqlBuilder sql, out string[] values,
+        LogRecord row, TextLobHistory? history, bool historical)
     {
         values = new string[columns.Count];
         int Word(int offset)
@@ -103,21 +106,29 @@ public static partial class RowDecoder
             string value = "NULL";
             if (col.Type is "nvarchar" or "varchar" or "varbinary")
             {
-                Require(col.Size > 0, "MAX columns are unsupported.");
+                bool maxText = col.Size == -1 && col.Type is "varchar" or "nvarchar";
                 // Trailing zero-byte values can omit offsets. The bitmap distinguishes NULL from empty.
                 int end = variable < stored ? Word(offsets + 2 * variable) : start;
                 variable++;
-                Require(end < 0x8000 && end >= start && end <= data.Length && end - start <= col.Size,
+                bool external = (end & 0x8000) != 0;
+                end &= 0x7fff;
+                Require(end >= start && end <= data.Length && (maxText || (!external && col.Size > 0 && end - start <= col.Size)),
                     "Invalid variable offset or off-row value.");
                 Require(!missing || end == start, "Unexpected data for NULL column.");
+                ReadOnlySpan<byte> bytes = data.AsSpan(start, end - start);
+                if (external)
+                {
+                    if (missing || history == null) throw new InvalidDataException("Missing MAX value history.");
+                    bytes = history.Resolve(row, bytes, historical);
+                }
                 if (!missing)
                     value = col.Type switch
                     {
-                        "nvarchar" => Unicode.GetString(data, start, end - start),
-                        "varchar" => VarcharEncoding(col).GetString(data, start, end - start),
-                        _ => "0x" + Convert.ToHexString(data.AsSpan(start, end - start))
+                        "nvarchar" => Unicode.GetString(bytes),
+                        "varchar" => VarcharEncoding(col).GetString(bytes),
+                        _ => "0x" + Convert.ToHexString(bytes)
                     };
-                sql.Add(col, missing ? null : value, data.AsSpan(start, end - start));
+                sql.Add(col, missing ? null : value, bytes);
                 if (!missing && col.Type is ("nvarchar" or "varchar"))
                     value = JsonSerializer.Serialize(value);
                 start = end;

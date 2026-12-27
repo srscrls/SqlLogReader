@@ -96,17 +96,17 @@ public sealed class TransactionLogReader : ITransactionLogReader
                 COUNT_BIG(CASE WHEN [Operation] IN ('LOP_INSERT_ROWS','LOP_DELETE_ROWS','LOP_MODIFY_ROW','LOP_MODIFY_COLUMNS')
                     AND [Context] IN ('LCX_HEAP','LCX_CLUSTERED','LCX_INDEX_LEAF','LCX_MARK_AS_GHOST') THEN 1 END)
                     OVER (PARTITION BY [Transaction ID] ORDER BY [Current LSN] ROWS UNBOUNDED PRECEDING) AS ChangeSequence,
-                CASE WHEN [Context]='LCX_TEXT_MIX' AND [Log Record Length]=8116 AND [Operation]='LOP_MODIFY_ROW'
+                CASE WHEN [Context]='LCX_TEXT_MIX' AND [Log Record Length] IN (8116,16156,16184) AND [Operation]='LOP_MODIFY_ROW'
                     THEN [Log Record] END AS PhysicalPrefix
             FROM {source}
             ), names AS (
                 SELECT a.allocation_unit_id, SCHEMA_NAME(t.schema_id) + N'.' + t.name AS TableName,
                        p.index_id, i.name AS IndexName
                 FROM sys.allocation_units a
-                JOIN sys.partitions p ON p.hobt_id = a.container_id
+                JOIN sys.partitions p ON a.container_id = CASE WHEN a.type=2 THEN p.partition_id ELSE p.hobt_id END
                 JOIN sys.tables t ON t.object_id = p.object_id
                 JOIN sys.indexes i ON i.object_id = p.object_id AND i.index_id = p.index_id
-                WHERE a.type IN (1, 3)
+                WHERE a.type IN (1, 2, 3)
             )
             SELECT TOP (@limit) h.*, n.TableName, n.index_id, n.IndexName, cat.Catalog,
                 CONVERT(int, COLLATIONPROPERTY(CONVERT(nvarchar(128), DATABASEPROPERTYEX(DB_NAME(), 'Collation')), 'CodePage')),
@@ -141,7 +141,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
         command.Parameters.Add("@from", SqlDbType.DateTime2).Value = (object?)filter.From ?? DBNull.Value;
         command.Parameters.Add("@until", SqlDbType.DateTime2).Value = (object?)filter.Until ?? DBNull.Value;
         // Finding the newest LSNs can require scanning the entire backup.
-        command.CommandTimeout = limit > 10000 ? 600 : backupPath == null ? 30 : 180;
+        command.CommandTimeout = limit > 10000 || backupPath != null ? 600 : 120;
 
         var media = new LogMedia();
         var rows = new List<LogRecord>(limit);
@@ -177,7 +177,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
         }
         await reader.CloseAsync().ConfigureAwait(false);
         rows.Reverse();
-        media.LimitToModules(rows);
+        media.LimitToReferencedRows(rows);
         if (media.Lsns.Any() && (backupPath != null || useVss))
         {
             if (backupPath != null)
