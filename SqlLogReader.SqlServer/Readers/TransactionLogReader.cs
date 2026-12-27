@@ -8,7 +8,8 @@ namespace SqlLogReader.SqlServer.Readers;
 public sealed class TransactionLogReader : ITransactionLogReader
 {
     public async Task<IReadOnlyList<LogRecord>> ReadAsync(string server, string database,
-        int limit, bool trustServerCertificate, CancellationToken cancellationToken, bool insertsOnly = false)
+        int limit, bool trustServerCertificate, CancellationToken cancellationToken, bool insertsOnly = false,
+        string? backupPath = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(server);
         ArgumentException.ThrowIfNullOrWhiteSpace(database);
@@ -27,16 +28,46 @@ public sealed class TransactionLogReader : ITransactionLogReader
         };
         await using var connection = new SqlConnection(settings.ConnectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-        return await ReadSampleAsync(connection, null, limit, insertsOnly, cancellationToken).ConfigureAwait(false);
+        if (backupPath != null)
+            await ValidateBackupAsync(connection, backupPath, cancellationToken).ConfigureAwait(false);
+        return await ReadSampleAsync(connection, null, limit, insertsOnly, cancellationToken, backupPath).ConfigureAwait(false);
+    }
+
+    private static async Task ValidateBackupAsync(SqlConnection connection, string path, CancellationToken token)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT family_guid FROM sys.database_recovery_status WHERE database_id = DB_ID()";
+        if (await command.ExecuteScalarAsync(token).ConfigureAwait(false) is not Guid family)
+            throw new InvalidDataException("Cannot verify the selected database's backup family.");
+        command.CommandText = "RESTORE HEADERONLY FROM DISK = @path";
+        command.Parameters.Add("@path", SqlDbType.NVarChar, -1).Value = path;
+        await using var header = await command.ExecuteReaderAsync(token).ConfigureAwait(false);
+        if (!await header.ReadAsync(token).ConfigureAwait(false) ||
+            Convert.ToInt32(header["BackupType"]) != 2 || Convert.ToInt32(header["Position"]) != 1)
+            throw new InvalidDataException("Select a transaction log backup (.trn).");
+        if (!family.Equals(header["FamilyGUID"]))
+            throw new InvalidDataException("The backup belongs to a different database family.");
+        if (header["IsDamaged"] is true || await header.ReadAsync(token).ConfigureAwait(false))
+            throw new InvalidDataException("Select an undamaged file containing a single log backup set.");
     }
 
     internal static async Task<IReadOnlyList<LogRecord>> ReadSampleAsync(SqlConnection connection,
-        SqlTransaction? transaction, int limit, bool insertsOnly, CancellationToken cancellationToken)
+        SqlTransaction? transaction, int limit, bool insertsOnly, CancellationToken cancellationToken,
+        string? backupPath = null)
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         // Replay needs a contiguous LSN window. Read the newest records first.
-        command.CommandText = """
+        // fn_dump_dblog has 64 device arguments. Use one parameterized disk file.
+        string source = "sys.fn_dblog(NULL, NULL)";
+        if (backupPath != null)
+        {
+            source = "sys.fn_dump_dblog(NULL, NULL, N'DISK', 1, @path, " +
+                string.Join(", ", Enumerable.Repeat("DEFAULT", 63)) + ")";
+            command.Parameters.Add("@path", SqlDbType.NVarChar, -1).Value = backupPath;
+        }
+        command.CommandText = $"""
             SELECT TOP (@limit) [Current LSN], [Transaction ID], [Operation],
                 [Context], [AllocUnitName], [Page ID], [Slot ID], [Log Record Length],
                 [AllocUnitId], CASE WHEN [Operation] IN ('LOP_INSERT_ROWS', 'LOP_DELETE_ROWS')
@@ -45,13 +76,14 @@ public sealed class TransactionLogReader : ITransactionLogReader
                 CASE WHEN [Operation] IN ('LOP_MODIFY_ROW','LOP_MODIFY_COLUMNS') THEN [RowLog Contents 0] END,
                 CASE WHEN [Operation] IN ('LOP_MODIFY_ROW','LOP_MODIFY_COLUMNS') THEN [RowLog Contents 1] END,
                 CASE WHEN [Operation] = 'LOP_MODIFY_COLUMNS' THEN [Log Record] END
-            FROM sys.fn_dblog(NULL, NULL)
+            FROM {source}
             WHERE @insertsOnly = 0 OR [Operation] = 'LOP_INSERT_ROWS'
             ORDER BY [Current LSN] DESC;
             """;
         command.Parameters.Add("@limit", SqlDbType.Int).Value = limit;
         command.Parameters.Add("@insertsOnly", SqlDbType.Bit).Value = insertsOnly;
-        command.CommandTimeout = 30;
+        // Finding the newest LSNs can require scanning the entire backup.
+        command.CommandTimeout = backupPath == null ? 30 : 180;
 
         var rows = new List<LogRecord>(limit);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -118,8 +150,13 @@ public sealed class TransactionLogReader : ITransactionLogReader
         }
         await schema.CloseAsync().ConfigureAwait(false);
         var sample = rows.Select(r => (r.Image != null || r.HasChanges) && r.AllocationId is long id && layouts.TryGetValue(id, out var columns)
-            ? r with { Columns = columns, QualifiedTable = tables.GetValueOrDefault(id) } : r).ToArray();
-        if (!insertsOnly)
+            ? r with
+            {
+                Columns = columns, QualifiedTable = tables.GetValueOrDefault(id),
+                AllocationUnit = string.IsNullOrWhiteSpace(r.AllocationUnit) ? tables.GetValueOrDefault(id) : r.AllocationUnit
+            } : r).ToArray();
+        // Today's table contents cannot establish the state at the backup boundary.
+        if (!insertsOnly && backupPath == null)
             await CurrentRowReader.AttachAsync(connection, transaction, sample, cancellationToken).ConfigureAwait(false);
         return sample;
     }

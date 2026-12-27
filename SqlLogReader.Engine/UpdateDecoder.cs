@@ -14,13 +14,23 @@ public static partial class RowDecoder
     // history spans transactions, but must never carry over between reads.
     public static LogRecord[] DecodeSample(IReadOnlyList<LogRecord> rows, CancellationToken token = default)
     {
-        var pages = new Dictionary<string, Dictionary<string, (long Allocation, byte[] Image)>>();
         var result = new LogRecord[rows.Count];
-        for (int i = 0; i < rows.Count; i++)
+        ReplayImages(rows, result, false, token);
+        ReplayImages(rows, result, true, token);
+        return result;
+    }
+
+    private static void ReplayImages(IReadOnlyList<LogRecord> rows, LogRecord[] result, bool reverse, CancellationToken token)
+    {
+        var pages = new Dictionary<string, Dictionary<string, (long Allocation, byte[] Image, bool Deleted)>>();
+        var current = reverse ? UpdateHistory.MissingInserts(rows).Select(run => run[0]).ToHashSet() : null;
+        string baseline = reverse ? "LOP_DELETE_ROWS" : "LOP_INSERT_ROWS";
+        for (int step = 0; step < rows.Count; step++)
         {
+            int i = reverse ? rows.Count - 1 - step : step;
             token.ThrowIfCancellationRequested();
             var row = rows[i];
-            result[i] = Decode(row);
+            if (!reverse) result[i] = Decode(row);
             if (row.PageId is not { Length: > 0 } page) continue;
             if (row.SlotId is not { Length: > 0 } slot || slot == "-1" ||
                 row.Operation is "LOP_FORMAT_PAGE" or "LOP_DELETE_SPLIT" or "LOP_EXPUNGE_ROWS")
@@ -31,42 +41,33 @@ public static partial class RowDecoder
             if (!pages.TryGetValue(page, out var slots))
                 pages[page] = slots = new();
 
-            // Consume the baseline even on failure. A delete, unsupported change
-            // or mismatched patch makes subsequent deltas unsafe to replay.
+            // Consume the baseline even on failure. Unsupported changes and
+            // mismatched patches break the chain in either direction.
             bool found = slots.Remove(slot, out var prior);
             if (row.AllocationId is not long id) continue;
-            if (row.Operation == "LOP_INSERT_ROWS" && result[i].DecodeStatus == "Decoded")
-                slots[slot] = (id, row.Image!);
-            else if (row.IsUpdate && found && prior.Allocation == id)
+            if (row.Operation == baseline && result[i].DecodeStatus == "Decoded")
             {
-                try
-                {
-                    result[i] = DecodeUpdate(row, prior.Image, out var after);
-                    slots[slot] = (id, after);
-                }
-                catch (InvalidDataException ex) { result[i] = SkipUpdate(row, ex.Message); }
-                catch (DecoderFallbackException) { result[i] = SkipUpdate(row, "Invalid text for the column encoding."); }
+                slots[slot] = (id, row.Image!, reverse);
+                continue;
             }
-        }
-        foreach (var run in UpdateHistory.MissingInserts(rows))
-        {
-            if (rows[run[0]].CurrentImage is not { } image) continue;
-            foreach (int i in run)
+            if (!row.IsUpdate || result[i].DecodeStatus == "Decoded") continue;
+            if (row.CurrentImage is { } image && current?.Contains(i) == true)
             {
-                token.ThrowIfCancellationRequested();
-                try
-                {
-                    result[i] = DecodeUpdate(rows[i], image, out var previous, reverse: true);
-                    image = previous;
-                }
-                catch (InvalidDataException ex) { result[i] = SkipUpdate(rows[i], ex.Message); break; }
-                catch (DecoderFallbackException) { result[i] = SkipUpdate(rows[i], "Invalid text for the column encoding."); break; }
+                prior = (id, image, false);
+                found = true;
             }
+            if (!found || prior.Allocation != id) continue;
+            try
+            {
+                result[i] = DecodeUpdate(row, prior.Image, out var next, reverse, prior.Deleted);
+                slots[slot] = (id, next, prior.Deleted);
+            }
+            catch (InvalidDataException ex) { result[i] = SkipUpdate(row, ex.Message); }
+            catch (DecoderFallbackException) { result[i] = SkipUpdate(row, "Invalid text for the column encoding."); }
         }
-        return result;
     }
 
-    private static LogRecord DecodeUpdate(LogRecord row, byte[] source, out byte[] target, bool reverse = false)
+    private static LogRecord DecodeUpdate(LogRecord row, byte[] source, out byte[] target, bool reverse, bool deleted)
     {
         if (row.Context is not ("LCX_HEAP" or "LCX_CLUSTERED") ||
             !row.HasChanges || row.Columns is not { Count: > 0 } columns ||
@@ -104,7 +105,8 @@ public static partial class RowDecoder
         var newValues = Parse(after, columns, newSql);
         return row with
         {
-            DecodeStatus = "Decoded", Details = (reverse ? "Reconstructed from current row\n" : "") +
+            DecodeStatus = "Decoded", Details = (deleted ? "Reconstructed from later DELETE\n" :
+                reverse ? "Reconstructed from current row\n" : "") +
                 $"Before\n{oldValues}\nAfter\n{newValues}",
             RedoSql = oldSql.Update(table, newSql), UndoSql = newSql.Update(table, oldSql)
         };

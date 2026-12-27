@@ -6,7 +6,7 @@
     <DockPanel Margin="22">
         <StackPanel DockPanel.Dock="Top">
             <TextBlock Text="Transaction log" FontSize="25" FontWeight="SemiBold"/>
-            <TextBlock Text="Windows authentication  ·  Latest active log records in ascending LSN order" Margin="0,4,0,16"/>
+            <TextBlock Text="Windows authentication  ·  Latest records in ascending LSN order" Margin="0,4,0,12"/>
             <Grid>
                 <Grid.Style>
                     <Style TargetType="Grid">
@@ -21,7 +21,7 @@
                     <ColumnDefinition/><ColumnDefinition/><ColumnDefinition Width="110"/>
                 </Grid.ColumnDefinitions>
                 <Grid.RowDefinitions>
-                    <RowDefinition/><RowDefinition/>
+                    <RowDefinition/><RowDefinition/><RowDefinition/>
                 </Grid.RowDefinitions>
                 <StackPanel Grid.Column="0" Margin="0,0,10,0">
                     <TextBlock Text="Server"/>
@@ -40,6 +40,27 @@
                 <CheckBox Grid.Row="1" Grid.ColumnSpan="1" Margin="0,12,0,0"
                           Content="Trust server certificate"
                           IsChecked="{Binding TrustServerCertificate}"/>
+                <DockPanel Grid.Row="2" Grid.ColumnSpan="3" Margin="0,10,0,0">
+                    <TextBlock VerticalAlignment="Center" Margin="0,0,10,0" Text="Backup (.trn)"/>
+                    <Button DockPanel.Dock="Right" Content="Use live log" Click="ClearBackup" Padding="12,5"/>
+                    <Button DockPanel.Dock="Right" Content="Browse…" Click="BrowseBackup" Padding="12,5" Margin="8,0"/>
+                    <Grid>
+                        <TextBox Padding="6" Text="{Binding BackupPath, UpdateSourceTrigger=PropertyChanged}"/>
+                        <TextBlock Text="SQL Server file path · leave blank for live log" Margin="8,0" VerticalAlignment="Center"
+                                   Foreground="Gray" IsHitTestVisible="False">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding BackupPath}" Value="">
+                                            <Setter Property="Visibility" Value="Visible"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </Grid>
+                </DockPanel>
             </Grid>
             <StackPanel Orientation="Horizontal" Margin="0,14">
                 <Button Command="{Binding ReadCommand}" Content="Read log" Padding="18,6" IsDefault="True"

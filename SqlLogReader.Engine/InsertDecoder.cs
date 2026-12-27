@@ -21,7 +21,7 @@ public static partial class RowDecoder
             return SkipUpdate(record, "Missing or unsupported modification data.");
         if (record.IsUpdate)
             return SkipUpdate(record, record.Context is "LCX_HEAP" or "LCX_CLUSTERED"
-                ? "No usable INSERT or verified current row. Try increasing the row limit."
+                ? "No usable row image. Try increasing the row limit to include an earlier INSERT."
                 : "Not a heap or clustered data row.");
         if (record.Operation is not ("LOP_INSERT_ROWS" or "LOP_DELETE_ROWS")) return record;
         bool deleting = record.Operation == "LOP_DELETE_ROWS";

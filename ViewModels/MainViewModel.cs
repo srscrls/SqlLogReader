@@ -11,6 +11,7 @@ public partial class MainViewModel(ITransactionLogReader reader) : ObservableObj
     [ObservableProperty] private bool insertsOnly;
     [ObservableProperty] private string server = "localhost";
     [ObservableProperty] private string database = "";
+    [ObservableProperty] private string backupPath = "";
     [ObservableProperty] private string rowLimit = "1000";
     [ObservableProperty] private bool trustServerCertificate;
     [ObservableProperty] private string status = "Enter a test database to begin.";
@@ -27,14 +28,16 @@ public partial class MainViewModel(ITransactionLogReader reader) : ObservableObj
         }
 
         Rows = Array.Empty<LogRecord>();
-        Status = "Reading transaction log…";
+        string? path = string.IsNullOrWhiteSpace(BackupPath) ? null : BackupPath.Trim();
+        string source = path == null ? "Live log" : "Log backup";
+        Status = path == null ? "Reading transaction log…" : "Reading log backup…";
         try
         {
-            var result = await reader.ReadAsync(Server, Database, limit, TrustServerCertificate, token, InsertsOnly);
+            var result = await reader.ReadAsync(Server, Database, limit, TrustServerCertificate, token, InsertsOnly, path);
             token.ThrowIfCancellationRequested();
             Rows = await Task.Run(() => RowDecoder.DecodeSample(result, token), token);
             token.ThrowIfCancellationRequested();
-            Status = $"{Rows.Count:N0} records · {LogSummary.CountTransactionIds(Rows):N0} transaction IDs · {Rows.Count(r => r.DecodeStatus == "Decoded")} decoded rows";
+            Status = $"{source} · {Rows.Count:N0} records · {LogSummary.CountTransactionIds(Rows):N0} transaction IDs · {Rows.Count(r => r.DecodeStatus == "Decoded")} decoded rows";
         }
         catch (Exception) when (token.IsCancellationRequested)
         {
