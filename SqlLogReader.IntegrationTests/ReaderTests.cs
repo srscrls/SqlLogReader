@@ -241,6 +241,67 @@ public class ReaderTests
     }
 
     [SqlFact]
+    public async Task OnlyClusteredRowsGenerateSqlWhenMaintainingANonclusteredIndex()
+    {
+        await using var connection = TestConnection();
+        await connection.OpenAsync();
+        using var transaction = connection.BeginTransaction();
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        var name = "IndexProbe" + Guid.NewGuid().ToString("N");
+        command.CommandText = $"""
+            CREATE TABLE dbo.[{name}] (Id int NOT NULL PRIMARY KEY CLUSTERED,
+                Code int NOT NULL, Quantity int NOT NULL, Note nvarchar(30) NOT NULL);
+            CREATE NONCLUSTERED INDEX IX_Code ON dbo.[{name}](Code) INCLUDE (Quantity);
+            INSERT dbo.[{name}] VALUES (1, 10, 5, N'Alpha');
+            UPDATE dbo.[{name}] SET Note = N'Bravo' WHERE Id = 1;
+            UPDATE dbo.[{name}] SET Quantity = 6 WHERE Id = 1;
+            UPDATE dbo.[{name}] SET Code = 20 WHERE Id = 1;
+            DELETE dbo.[{name}] WHERE Id = 1;
+            """;
+        await command.ExecuteNonQueryAsync();
+        var sample = await TransactionLogReader.ReadSampleAsync(connection, transaction, 1000, false, default,
+            filter: new LogFilter(Table: name));
+        var rows = RowDecoder.DecodeSample(sample).Where(r =>
+            r.Context is "LCX_CLUSTERED" or "LCX_INDEX_LEAF" or "LCX_MARK_AS_GHOST" &&
+            (r.IsUpdate || r.Operation is "LOP_INSERT_ROWS" or "LOP_DELETE_ROWS")).ToArray();
+
+        // Either index can log a ghost delete. Follow the clustered insert's allocation.
+        var clusteredId = Assert.Single(rows, r => r.Context == "LCX_CLUSTERED" &&
+            r.Operation == "LOP_INSERT_ROWS").AllocationId;
+        Assert.NotNull(clusteredId);
+        var data = rows.Where(r => r.AllocationId == clusteredId).ToArray();
+        var index = rows.Where(r => r.AllocationUnit?.EndsWith(".IX_Code") == true).ToArray();
+        Assert.Equal(5, data.Length);
+        Assert.All(data, r => Assert.True(r.DecodeStatus == "Decoded", r.Details));
+        Assert.Contains("INSERT INTO", data[0].RedoSql);
+        Assert.Contains("SET [Note] = N'Bravo'", data[1].RedoSql);
+        Assert.Contains("SET [Quantity] = 6", data[2].RedoSql);
+        Assert.Contains("SET [Code] = 20", data[3].RedoSql);
+        Assert.Contains("DELETE TOP (1)", data[4].RedoSql);
+        Assert.Contains("[Code] = 20", data[4].RedoSql);
+        Assert.Contains("[Quantity] = 6", data[4].RedoSql);
+        Assert.Contains("[Note] = N'Bravo'", data[4].RedoSql);
+
+        Assert.Equal(new[] { "LOP_INSERT_ROWS", "LOP_MODIFY_ROW", "LOP_DELETE_ROWS",
+            "LOP_INSERT_ROWS", "LOP_DELETE_ROWS" }, index.Select(r => r.Operation));
+        Assert.All(index, r =>
+        {
+            Assert.Equal("Skipped", r.DecodeStatus);
+            Assert.Null(r.RedoSql);
+            Assert.Null(r.UndoSql);
+        });
+        Assert.True(string.CompareOrdinal(index[1].Lsn, data[2].Lsn) > 0);
+        Assert.True(string.CompareOrdinal(index[1].Lsn, data[3].Lsn) < 0);
+        foreach (var sql in data.Reverse().Select(r => r.UndoSql).Concat(data.Select(r => r.RedoSql)))
+        {
+            command.CommandText = sql;
+            Assert.Equal(1, await command.ExecuteNonQueryAsync());
+        }
+        transaction.Rollback();
+    }
+
+    [SqlFact]
     public async Task ReadsBoundedSample()
     {
         var rows = await new TransactionLogReader().ReadAsync(
