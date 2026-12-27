@@ -1,24 +1,16 @@
-﻿using System.Text;
+using SqlLogReader.SqlServer.Readers;
+using SqlLogReader.ViewModels;
 using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Data;
-using System.Windows.Documents;
-using System.Windows.Input;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
-using System.Windows.Navigation;
-using System.Windows.Shapes;
 
-namespace SqlLogReader
+namespace SqlLogReader;
+
+public partial class MainWindow : Window
 {
-    /// <summary>
-    /// Interaction logic for MainWindow.xaml
-    /// </summary>
-    public partial class MainWindow : Window
+    public MainWindow()
     {
-        public MainWindow()
-        {
-            InitializeComponent();
-        }
+        InitializeComponent();
+        var model = new MainViewModel(new TransactionLogReader());
+        DataContext = model;
+        Closed += (_, _) => model.ReadCommand.Cancel();
     }
 }

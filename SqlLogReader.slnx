@@ -1,3 +1,8 @@
 <Solution>
   <Project Path="SqlLogReader.csproj" />
+  <Project Path="SqlLogReader.Core/SqlLogReader.Core.csproj" />
+  <Project Path="SqlLogReader.SqlServer/SqlLogReader.SqlServer.csproj" />
+  <Project Path="SqlLogReader.Engine/SqlLogReader.Engine.csproj" />
+  <Project Path="SqlLogReader.Tests/SqlLogReader.Tests.csproj" />
+  <Project Path="SqlLogReader.IntegrationTests/SqlLogReader.IntegrationTests.csproj" />
 </Solution>

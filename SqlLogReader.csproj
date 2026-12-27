@@ -1,11 +1,16 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
-
+<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
-    <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <OutputType>WinExe</OutputType>
     <UseWPF>true</UseWPF>
+    <DefaultItemExcludes>$(DefaultItemExcludes);SqlLogReader.*/**</DefaultItemExcludes>
   </PropertyGroup>
-
+  <ItemGroup>
+    <ProjectReference Include="SqlLogReader.Core/SqlLogReader.Core.csproj" />
+    <ProjectReference Include="SqlLogReader.SqlServer/SqlLogReader.SqlServer.csproj" />
+    <ProjectReference Include="SqlLogReader.Engine/SqlLogReader.Engine.csproj" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
+  </ItemGroup>
 </Project>
