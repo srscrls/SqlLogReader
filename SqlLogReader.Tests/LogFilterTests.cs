@@ -6,6 +6,19 @@ namespace SqlLogReader.Tests;
 public class LogFilterTests
 {
     [Fact]
+    public void HideFlagsAreIndependentAndDoNotRequireAResolvedUsername()
+    {
+        var row = new LogRecord("1", "tx", "LOP_BEGIN_XACT", null, null, null, null, null);
+        var system = row with { IsSystemTransaction = true };
+        var zero = row with { TransactionId = "0000:00000000" };
+        Assert.False(new LogFilter(HideSystem: true).Matches(system));
+        Assert.True(new LogFilter(HideSystem: true).Matches(zero));
+        Assert.False(new LogFilter(HideZero: true).Matches(zero));
+        Assert.True(new LogFilter(HideZero: true).Matches(system));
+        Assert.True(new LogFilter(HideSystem: true, HideZero: true).Matches(row));
+    }
+
+    [Fact]
     public void UsernameMatchesLiteralLoginFragmentsAndExcludesUnresolvedLogins()
     {
         var row = new LogRecord("1", "tx", "LOP_INSERT_ROWS", null, null, null, null, null)

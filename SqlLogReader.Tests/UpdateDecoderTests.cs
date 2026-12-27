@@ -22,11 +22,22 @@ public class UpdateDecoderTests
     };
 
     [Fact]
+    public void PrimaryKeyUpdateUsesOriginalKeyAndUndoUsesChangedKey()
+    {
+        ColumnLayout[] columns = [new(1, "Id", "int", 4, false, PrimaryKeyOrdinal: 1),
+            new(2, "Amount", "int", 4, false), new(3, "Note", "nvarchar", 40, true)];
+        var update = Update with { Columns = columns, Modification = new(4, 1, [1], [2]) };
+        var result = RowDecoder.DecodeSample([Insert with { Columns = columns }, update])[1];
+        Assert.Equal("UPDATE [dbo].[Sample]\nSET [Id] = 2\nWHERE [Id] = 1;", result.CommandSql);
+        Assert.Equal("UPDATE [dbo].[Sample]\nSET [Id] = 1\nWHERE [Id] = 2;", result.UndoSql);
+    }
+
+    [Fact]
     public void FilteredPageGapsBreakForwardAndReverseHistory()
     {
         var update = Update with { PageSequence = 2 };
         var rows = RowDecoder.DecodeSample([Insert with { PageSequence = 4 }, update]);
-        Assert.Null(rows[1].RedoSql);
+        Assert.Null(rows[1].CommandSql);
         Assert.Empty(UpdateHistory.MissingInserts([update]));
         var delete = Insert with { Operation = "LOP_DELETE_ROWS", PageSequence = 1,
             Image = Convert.FromHexString("10000C00010000006E000000030004") };
@@ -55,7 +66,7 @@ public class UpdateDecoderTests
             };
             var result = RowDecoder.DecodeSample([insert, update])[1];
             Assert.Equal("Skipped", result.DecodeStatus);
-            Assert.Null(result.RedoSql);
+            Assert.Null(result.CommandSql);
             Assert.Null(result.UndoSql);
         }
     }
@@ -72,7 +83,7 @@ public class UpdateDecoderTests
                 Convert.FromHexString("1B001D0048006100720069"))
         };
         var row = RowDecoder.DecodeSample([change])[0];
-        Assert.Equal("UPDATE TOP (1) [dbo].[Sample]\nSET [Name] = N'Hari'\nWHERE [Id] = 101\n  AND [Name] = N'Carlos'\n  AND [Quantity] = -2\n  AND [Payload] = 0xCAFE;", row.RedoSql);
+        Assert.Equal("UPDATE TOP (1) [dbo].[Sample]\nSET [Name] = N'Hari'\nWHERE [Id] = 101\n  AND [Name] = N'Carlos'\n  AND [Quantity] = -2\n  AND [Payload] = 0xCAFE;", row.CommandSql);
         Assert.Equal("UPDATE TOP (1) [dbo].[Sample]\nSET [Name] = N'Carlos'\nWHERE [Id] = 101\n  AND [Name] = N'Hari'\n  AND [Quantity] = -2\n  AND [Payload] = 0xCAFE;", row.UndoSql);
     }
 
@@ -84,7 +95,7 @@ public class UpdateDecoderTests
         Assert.Contains("Logged new bytes", results[1].Details);
         Assert.All(results, row =>
         {
-            Assert.Null(row.RedoSql);
+            Assert.Null(row.CommandSql);
             Assert.Null(row.UndoSql);
         });
     }
@@ -104,7 +115,7 @@ public class UpdateDecoderTests
     public void MatchesSourceValuesInEachDirection()
     {
         var result = RowDecoder.DecodeSample([Insert, Update])[1];
-        Assert.Equal("UPDATE TOP (1) [dbo].[Sample]\nSET [Amount] = 110\nWHERE [Id] = 1\n  AND [Amount] = 100\n  AND [Note] IS NULL;", result.RedoSql);
+        Assert.Equal("UPDATE TOP (1) [dbo].[Sample]\nSET [Amount] = 110\nWHERE [Id] = 1\n  AND [Amount] = 100\n  AND [Note] IS NULL;", result.CommandSql);
         Assert.Equal("UPDATE TOP (1) [dbo].[Sample]\nSET [Amount] = 100\nWHERE [Id] = 1\n  AND [Amount] = 110\n  AND [Note] IS NULL;", result.UndoSql);
     }
 
@@ -140,7 +151,7 @@ public class UpdateDecoderTests
         Assert.All(result.Skip(1), row =>
         {
             Assert.Equal("Skipped", row.DecodeStatus);
-            Assert.Null(row.RedoSql);
+            Assert.Null(row.CommandSql);
             Assert.Null(row.UndoSql);
         });
     }

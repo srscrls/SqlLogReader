@@ -18,7 +18,7 @@ public class InsertDecoderTests
             Operation = "LOP_DELETE_ROWS", Context = context, QualifiedTable = "[dbo].[Sample]"
         };
         var result = RowDecoder.Decode(row);
-        Assert.Equal("DELETE TOP (1) FROM [dbo].[Sample]\nWHERE [Id] = -2\n  AND [Name] = N'AB';", result.RedoSql);
+        Assert.Equal("DELETE TOP (1) FROM [dbo].[Sample]\nWHERE [Id] = -2\n  AND [Name] = N'AB';", result.CommandSql);
         Assert.Equal("INSERT INTO [dbo].[Sample] ([Id], [Name])\nVALUES (-2, N'AB');", result.UndoSql);
     }
 
@@ -28,7 +28,7 @@ public class InsertDecoderTests
         var row = Insert("30000800") with { Operation = "LOP_DELETE_ROWS", QualifiedTable = "[dbo].[Sample]" };
         var result = RowDecoder.Decode(row);
         Assert.Equal("Skipped", result.DecodeStatus);
-        Assert.Null(result.RedoSql);
+        Assert.Null(result.CommandSql);
         Assert.Null(result.UndoSql);
     }
 
@@ -113,6 +113,19 @@ public class InsertDecoderTests
     }
 
     [Fact]
+    public void IdentityOnlyCommandUsesDefaultValues()
+    {
+        var row = Insert("1000080001000000010000") with
+        {
+            QualifiedTable = "[dbo].[Ids]",
+            Columns = [new(1, "Id", "int", 4, false, IsIdentity: true, PrimaryKeyOrdinal: 1)]
+        };
+        var decoded = RowDecoder.Decode(row);
+        Assert.Equal("INSERT INTO [dbo].[Ids] DEFAULT VALUES;", decoded.CommandSql);
+        Assert.Equal("DELETE FROM [dbo].[Ids]\nWHERE [Id] = 1;", decoded.UndoSql);
+    }
+
+    [Fact]
     public void GeneratesQuotedIdentityInsertAndReadableDelete()
     {
         var row = Insert("3000080001000000020000010015004F0027004200") with
@@ -125,9 +138,9 @@ public class InsertDecoderTests
             }
         };
         var result = InsertDecoder.Decode(row);
-        Assert.Contains("SET IDENTITY_INSERT [Demo].[dbo].[Order] ON;", result.RedoSql);
-        Assert.Contains("([Id], [A]]B])", result.RedoSql);
-        Assert.Contains("VALUES (1, N'O''B');", result.RedoSql);
+        Assert.Equal("INSERT INTO [Demo].[dbo].[Order] ([A]]B])\nVALUES (N'O''B');", result.CommandSql);
+        var deleted = RowDecoder.Decode(row with { Operation = "LOP_DELETE_ROWS" });
+        Assert.Equal("SET IDENTITY_INSERT [Demo].[dbo].[Order] ON;\nINSERT INTO [Demo].[dbo].[Order] ([Id], [A]]B])\nVALUES (1, N'O''B');\nSET IDENTITY_INSERT [Demo].[dbo].[Order] OFF;", deleted.UndoSql);
         Assert.Equal("DELETE TOP (1) FROM [Demo].[dbo].[Order]\nWHERE [Id] = 1\n  AND [A]]B] = N'O''B';", result.UndoSql);
     }
 
@@ -137,7 +150,7 @@ public class InsertDecoderTests
     public void SqlDistinguishesNullAndEmpty(string hex, string literal, string predicate)
     {
         var result = InsertDecoder.Decode(Insert(hex) with { QualifiedTable = "[Demo].[dbo].[T]" });
-        Assert.Contains($"VALUES (-2, {literal});", result.RedoSql);
+        Assert.Contains($"VALUES (-2, {literal});", result.CommandSql);
         Assert.Contains(predicate, result.UndoSql);
     }
 
@@ -146,9 +159,9 @@ public class InsertDecoderTests
     {
         var unknown = InsertDecoder.Decode(Insert("10000800FEFFFFFF020002"));
         var invalid = InsertDecoder.Decode(Insert("30") with { QualifiedTable = "[dbo].[T]" });
-        Assert.Null(unknown.RedoSql);
+        Assert.Null(unknown.CommandSql);
         Assert.Null(unknown.UndoSql);
-        Assert.Null(invalid.RedoSql);
+        Assert.Null(invalid.CommandSql);
         Assert.Null(invalid.UndoSql);
     }
 

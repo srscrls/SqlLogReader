@@ -8,6 +8,11 @@ public sealed record LogRecord(string Lsn, string? TransactionId, string? Operat
     public string TransactionStatus { get; init; } = "Unknown";
     public string? Username { get; init; }
     public string? TableName { get; init; }
+    public int? IndexId { get; init; }
+    public string? IndexName { get; init; }
+    public bool IsSystemTransaction { get; init; }
+    public bool IsCompensation { get; init; }
+    public long? ChangeSequence { get; init; }
     // Newest first within the physical page, numbered before SQL filtering.
     public long? PageSequence { get; init; }
     public byte[]? Image { get; init; }
@@ -24,11 +29,12 @@ public sealed record LogRecord(string Lsn, string? TransactionId, string? Operat
     public IReadOnlyList<ColumnLayout>? Columns { get; init; }
     public string? DecodeStatus { get; init; }
     public string? QualifiedTable { get; init; }
-    public string? RedoSql { get; init; }
+    public string? CommandSql { get; init; }
     public string? UndoSql { get; init; }
     public string? Details { get; init; }
 }
 
 public sealed record RowModification(int Offset, int Size, byte[] OldBytes, byte[] NewBytes, int? NewOffset = null);
 
-public sealed record ColumnLayout(int Ordinal, string Name, string Type, int Size, bool Nullable, int? CodePage = null, bool IsIdentity = false);
+public sealed record ColumnLayout(int Ordinal, string Name, string Type, int Size, bool Nullable,
+    int? CodePage = null, bool IsIdentity = false, int PrimaryKeyOrdinal = 0);

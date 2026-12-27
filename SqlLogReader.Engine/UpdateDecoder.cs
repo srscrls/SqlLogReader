@@ -7,7 +7,7 @@ public static partial class RowDecoder
 {
     private static LogRecord SkipUpdate(LogRecord row, string reason) => row with
     {
-        DecodeStatus = "Skipped", Details = reason, RedoSql = null, UndoSql = null
+        DecodeStatus = "Skipped", Details = reason, CommandSql = null, UndoSql = null
     };
 
     // Input must be in ascending LSN order. Physical row
@@ -115,7 +115,7 @@ public static partial class RowDecoder
             DecodeStatus = "Decoded", Details = (deleted ? "Reconstructed from later DELETE\n" :
                 reverse ? "Reconstructed from current row\n" : "") +
                 $"Before\n{oldValues}\nAfter\n{newValues}",
-            RedoSql = oldSql.Update(table, newSql), UndoSql = newSql.Update(table, oldSql)
+            CommandSql = oldSql.Update(table, newSql), UndoSql = newSql.Update(table, oldSql)
         };
     }
 }

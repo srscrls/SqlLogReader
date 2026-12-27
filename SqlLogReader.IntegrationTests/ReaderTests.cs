@@ -38,35 +38,39 @@ public class ReaderTests
             settings.TrustServerCertificate, default, backupPath: path);
         Assert.All(sample, r => Assert.Null(r.CurrentImage));
         var decoded = RowDecoder.DecodeSample(sample);
-        var insert = decoded.Last(r => r.Operation == "LOP_INSERT_ROWS" && r.RedoSql?.Contains("79283, N'Carlos'") == true);
+        var insert = decoded.Last(r => r.Operation == "LOP_INSERT_ROWS" && r.CommandSql?.Contains("79283, N'Carlos'") == true);
         var transaction = decoded.Where(r => r.TransactionId == insert.TransactionId).ToArray();
         Assert.NotNull(insert.BeginTime);
         Assert.False(string.IsNullOrWhiteSpace(insert.Username));
         Assert.All(transaction, r => Assert.Equal("Rolled back", r.TransactionStatus));
         Assert.All(transaction, r => Assert.Equal(insert.Username, r.Username));
+        Assert.False(insert.IsSystemTransaction);
+        var commands = LogCommand.Group(transaction);
+        Assert.Equal(new[] { "INSERT", "UPDATE", "DELETE", "INSERT", "UPDATE", "DELETE" },
+            commands.Select(c => c.Name));
         Assert.DoesNotContain(sample, r => r.TransactionStatus == "Open");
         Assert.All(transaction, r => Assert.Equal(insert.BeginTime, r.BeginTime));
-        var update = transaction.Single(r => r.RedoSql?.Contains("SET [Name] = N'Hari'") == true);
+        var update = transaction.Single(r => r.CommandSql?.Contains("SET [Name] = N'Hari'") == true);
         Assert.Contains("SET [Name] = N'Carlos'", update.UndoSql);
         var delete = transaction.Single(r => r.Operation == "LOP_DELETE_ROWS" && r.UndoSql?.Contains("79283, N'Hari'") == true);
-        Assert.Contains("DELETE TOP (1)", delete.RedoSql);
-        Assert.Contains("[Name] = N'Hari'", delete.RedoSql);
+        Assert.Contains("DELETE TOP (1)", delete.CommandSql);
+        Assert.Contains("[Name] = N'Hari'", delete.CommandSql);
         var tail = sample.SkipWhile(r => r.Lsn != update.Lsn).ToArray();
         var reversed = RowDecoder.DecodeSample(tail)[0];
         Assert.Contains("Reconstructed from later DELETE", reversed.Details);
-        Assert.Equal(update.RedoSql, reversed.RedoSql);
+        Assert.Equal(update.CommandSql, reversed.CommandSql);
         Assert.Equal(update.UndoSql, reversed.UndoSql);
         var multi = transaction.Single(r => r.Operation == "LOP_MODIFY_COLUMNS" &&
-            r.RedoSql?.Contains("SET [Quantity] = 11, [Payload] = 0xABCD") == true);
+            r.CommandSql?.Contains("SET [Quantity] = 11, [Payload] = 0xABCD") == true);
         Assert.Contains("SET [Quantity] = 10, [Payload] = 0xCAFE", multi.UndoSql);
         var reverseMulti = RowDecoder.DecodeSample(sample.SkipWhile(r => r.Lsn != multi.Lsn).ToArray())[0];
-        Assert.Equal(multi.RedoSql, reverseMulti.RedoSql);
+        Assert.Equal(multi.CommandSql, reverseMulti.CommandSql);
         Assert.Equal(multi.UndoSql, reverseMulti.UndoSql);
         var filtered = await reader.ReadAsync(settings.DataSource, settings.InitialCatalog, 2,
             settings.TrustServerCertificate, default, true, path,
             new LogFilter(Table: "dbo.LogReaderInsertDemo", TransactionId: insert.TransactionId!,
                 From: insert.BeginTime, Until: insert.BeginTime.Value.AddMilliseconds(1), TransactionStatus: "Rolled back",
-                Username: insert.Username.Split('\\').Last().ToUpperInvariant()));
+                Username: insert.Username.Split('\\').Last().ToUpperInvariant(), HideZero: true, HideSystem: true));
         Assert.Equal(2, filtered.Count);
         Assert.All(filtered, r => Assert.Equal("LOP_INSERT_ROWS", r.Operation));
         Assert.All(filtered, r => Assert.Equal(insert.BeginTime, r.BeginTime));
@@ -167,10 +171,10 @@ public class ReaderTests
         Assert.Empty(excluded);
         Assert.Equal(3, changes.Count(r => r.Operation == "LOP_MODIFY_COLUMNS"));
         Assert.All(changes, r => Assert.True(r.DecodeStatus == "Decoded", r.Details));
-        Assert.Contains("SET [A] = 110, [F] = 210", changes[0].RedoSql);
-        Assert.Contains("SET [G] = N'Hari', [I] = N'Frank'", changes[2].RedoSql);
+        Assert.Contains("SET [A] = 110, [F] = 210", changes[0].CommandSql);
+        Assert.Contains("SET [G] = N'Hari', [I] = N'Frank'", changes[2].CommandSql);
         Assert.Contains("SET [G] = N'Carlos', [I] = N'Fred'", changes[2].UndoSql);
-        Assert.Contains("SET [A] = 500, [F] = 700, [I] = N'XYZ'", changes[3].RedoSql);
+        Assert.Contains("SET [A] = 500, [F] = 700, [I] = N'XYZ'", changes[3].CommandSql);
 
         var tail = sample.SkipWhile(r => r.Lsn != changes[0].Lsn).ToArray();
         await CurrentRowReader.AttachAsync(connection, transaction, tail, default);
@@ -179,10 +183,10 @@ public class ReaderTests
         {
             var actual = Assert.Single(reversed, r => r.Lsn == expected.Lsn);
             Assert.Contains("Reconstructed from current row", actual.Details);
-            Assert.Equal(expected.RedoSql, actual.RedoSql);
+            Assert.Equal(expected.CommandSql, actual.CommandSql);
             Assert.Equal(expected.UndoSql, actual.UndoSql);
         }
-        foreach (var sql in changes.Reverse().Select(r => r.UndoSql).Concat(changes.Select(r => r.RedoSql)))
+        foreach (var sql in changes.Reverse().Select(r => r.UndoSql).Concat(changes.Select(r => r.CommandSql)))
         {
             command.CommandText = sql;
             Assert.Equal(1, await command.ExecuteNonQueryAsync());
@@ -211,8 +215,8 @@ public class ReaderTests
             r.QualifiedTable?.EndsWith($"[{name}]") == true && r.Context == "LCX_CLUSTERED").ToArray();
         Assert.Equal(2, changes.Length);
         Assert.All(changes, r => Assert.True(r.DecodeStatus == "Decoded", r.Details));
-        Assert.Contains("SET [Amount] = 110", changes[0].RedoSql);
-        Assert.Contains("SET [Name] = N'Frank'", changes[1].RedoSql);
+        Assert.Contains("SET [Amount] = 110", changes[0].CommandSql);
+        Assert.Contains("SET [Name] = N'Frank'", changes[1].CommandSql);
 
         // Simulate the INSERT falling outside the active log window.
         var tail = sample.SkipWhile(r => r.Lsn != changes[0].Lsn).ToArray();
@@ -222,7 +226,7 @@ public class ReaderTests
         {
             var actual = Assert.Single(reversed, r => r.Lsn == expected.Lsn);
             Assert.Contains("Reconstructed from current row", actual.Details);
-            Assert.Equal(expected.RedoSql, actual.RedoSql);
+            Assert.Equal(expected.CommandSql, actual.CommandSql);
             Assert.Equal(expected.UndoSql, actual.UndoSql);
         }
 
@@ -234,9 +238,50 @@ public class ReaderTests
         }
         foreach (var change in changes)
         {
-            command.CommandText = change.RedoSql;
+            command.CommandText = change.CommandSql;
             Assert.Equal(1, await command.ExecuteNonQueryAsync());
         }
+        transaction.Rollback();
+    }
+
+    [SqlFact]
+    public async Task IdentityAndCompositeKeyProduceExecutableUndoSql()
+    {
+        await using var connection = TestConnection();
+        await connection.OpenAsync();
+        using var transaction = connection.BeginTransaction();
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        var name = "IdentityProbe" + Guid.NewGuid().ToString("N");
+        command.CommandText = $"""
+            CREATE TABLE dbo.[{name}] (Id int IDENTITY(101,1), Tenant int NOT NULL, Qty int NOT NULL,
+                PRIMARY KEY CLUSTERED (Id, Tenant));
+            INSERT dbo.[{name}] (Tenant, Qty) VALUES (7, 2);
+            UPDATE dbo.[{name}] SET Qty = 3 WHERE Id = 101;
+            DELETE dbo.[{name}] WHERE Id = 101;
+            """;
+        await command.ExecuteNonQueryAsync();
+        var sample = await TransactionLogReader.ReadSampleAsync(connection, transaction, 1000, false, default,
+            filter: new(Table: name, HideZero: true, HideSystem: true));
+        Assert.DoesNotContain(sample, r => r.IsSystemTransaction || r.TransactionId == "0000:00000000");
+        var changes = LogCommand.Group(RowDecoder.DecodeSample(sample)).Select(c => c.Row).ToArray();
+        Assert.Equal(3, changes.Length);
+        var table = changes[0].QualifiedTable;
+        const string where = "WHERE [Id] = 101\n  AND [Tenant] = 7;";
+        Assert.Equal($"INSERT INTO {table} ([Tenant], [Qty])\nVALUES (7, 2);", changes[0].CommandSql);
+        Assert.Equal($"UPDATE {table}\nSET [Qty] = 3\n{where}", changes[1].CommandSql);
+        Assert.Equal($"DELETE FROM {table}\n{where}", changes[2].CommandSql);
+        Assert.Equal(changes[2].CommandSql, changes[0].UndoSql);
+        Assert.Equal($"UPDATE {table}\nSET [Qty] = 2\n{where}", changes[1].UndoSql);
+        Assert.StartsWith($"SET IDENTITY_INSERT {table} ON;", changes[2].UndoSql);
+        Assert.EndsWith($"SET IDENTITY_INSERT {table} OFF;", changes[2].UndoSql);
+        foreach (var change in changes.Reverse())
+        {
+            command.CommandText = change.UndoSql;
+            Assert.Equal(1, await command.ExecuteNonQueryAsync());
+        }
+        command.CommandText = $"SELECT COUNT(*) FROM dbo.[{name}]";
+        Assert.Equal(0, (int)(await command.ExecuteScalarAsync())!);
         transaction.Rollback();
     }
 
@@ -274,26 +319,27 @@ public class ReaderTests
         var index = rows.Where(r => r.AllocationUnit?.EndsWith(".IX_Code") == true).ToArray();
         Assert.Equal(5, data.Length);
         Assert.All(data, r => Assert.True(r.DecodeStatus == "Decoded", r.Details));
-        Assert.Contains("INSERT INTO", data[0].RedoSql);
-        Assert.Contains("SET [Note] = N'Bravo'", data[1].RedoSql);
-        Assert.Contains("SET [Quantity] = 6", data[2].RedoSql);
-        Assert.Contains("SET [Code] = 20", data[3].RedoSql);
-        Assert.Contains("DELETE TOP (1)", data[4].RedoSql);
-        Assert.Contains("[Code] = 20", data[4].RedoSql);
-        Assert.Contains("[Quantity] = 6", data[4].RedoSql);
-        Assert.Contains("[Note] = N'Bravo'", data[4].RedoSql);
+        Assert.Contains("INSERT INTO", data[0].CommandSql);
+        Assert.Contains("SET [Note] = N'Bravo'", data[1].CommandSql);
+        Assert.Contains("SET [Quantity] = 6", data[2].CommandSql);
+        Assert.Contains("SET [Code] = 20", data[3].CommandSql);
+        Assert.Equal($"DELETE FROM {data[4].QualifiedTable}\nWHERE [Id] = 1;", data[4].CommandSql);
+        Assert.All(data.Skip(1), r => Assert.EndsWith("WHERE [Id] = 1;", r.CommandSql));
+        var groups = LogCommand.Group(rows);
+        Assert.Equal(new[] { 2, 1, 2, 3, 2 }, groups.Select(g => g.Entries.Count));
+        Assert.Equal(rows.Select(r => r.Lsn), groups.SelectMany(g => g.Entries).Select(r => r.Lsn));
 
         Assert.Equal(new[] { "LOP_INSERT_ROWS", "LOP_MODIFY_ROW", "LOP_DELETE_ROWS",
             "LOP_INSERT_ROWS", "LOP_DELETE_ROWS" }, index.Select(r => r.Operation));
         Assert.All(index, r =>
         {
             Assert.Equal("Skipped", r.DecodeStatus);
-            Assert.Null(r.RedoSql);
+            Assert.Null(r.CommandSql);
             Assert.Null(r.UndoSql);
         });
         Assert.True(string.CompareOrdinal(index[1].Lsn, data[2].Lsn) > 0);
         Assert.True(string.CompareOrdinal(index[1].Lsn, data[3].Lsn) < 0);
-        foreach (var sql in data.Reverse().Select(r => r.UndoSql).Concat(data.Select(r => r.RedoSql)))
+        foreach (var sql in data.Reverse().Select(r => r.UndoSql).Concat(data.Select(r => r.CommandSql)))
         {
             command.CommandText = sql;
             Assert.Equal(1, await command.ExecuteNonQueryAsync());

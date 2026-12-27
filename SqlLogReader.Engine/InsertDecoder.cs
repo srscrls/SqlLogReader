@@ -36,12 +36,12 @@ public static partial class RowDecoder
         {
             var sql = new InsertSqlBuilder();
             var details = Parse(bytes, columns, sql);
-            var insert = sql.Insert(record.QualifiedTable);
+            var insert = sql.Insert(record.QualifiedTable, restoreIdentity: deleting);
             var delete = sql.Delete(record.QualifiedTable);
             return record with
             {
                 Details = details, DecodeStatus = "Decoded",
-                RedoSql = deleting ? delete : insert,
+                CommandSql = deleting ? delete : insert,
                 UndoSql = deleting ? insert : delete
             };
         }

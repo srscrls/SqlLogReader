@@ -91,20 +91,35 @@ public sealed class TransactionLogReader : ITransactionLogReader
                               WHEN @live = 1 AND [Operation] = 'LOP_BEGIN_XACT' THEN 1
                               ELSE 0 END) OVER (PARTITION BY [Transaction ID])
                     WHEN 3 THEN N'Rolled back' WHEN 2 THEN N'Committed'
-                    WHEN 1 THEN N'Open' ELSE N'Unknown' END AS TransactionStatus
+                    WHEN 1 THEN N'Open' ELSE N'Unknown' END AS TransactionStatus,
+                -- Classify known internal work at BEGIN. An unresolved login alone is insufficient.
+                MAX(CASE WHEN [Operation] = 'LOP_BEGIN_XACT' AND
+                    ([Xact Type] = 3 OR [Transaction Name] LIKE N'QDS %'
+                     OR [Transaction Name] IN (N'GhostCleanupTask', N'UpdateQPStats', N'AutoCreateQPStats',
+                         N'Backup:CommitDifferentialBase', N'ShrinkD', N'Allocate Root')
+                     OR ([Transaction SID] IS NULL AND [SPID] BETWEEN 1 AND 49))
+                    THEN 1 ELSE 0 END) OVER (PARTITION BY [Transaction ID]) AS IsSystem,
+                CONVERT(int, [Flag Bits]) & 1 AS Compensation,
+                COUNT_BIG(CASE WHEN [Operation] IN ('LOP_INSERT_ROWS','LOP_DELETE_ROWS','LOP_MODIFY_ROW','LOP_MODIFY_COLUMNS')
+                    AND [Context] IN ('LCX_HEAP','LCX_CLUSTERED','LCX_INDEX_LEAF','LCX_MARK_AS_GHOST') THEN 1 END)
+                    OVER (PARTITION BY [Transaction ID] ORDER BY [Current LSN] ROWS UNBOUNDED PRECEDING) AS ChangeSequence
             FROM {source}
             ), names AS (
-                SELECT a.allocation_unit_id, SCHEMA_NAME(t.schema_id) + N'.' + t.name AS TableName
+                SELECT a.allocation_unit_id, SCHEMA_NAME(t.schema_id) + N'.' + t.name AS TableName,
+                       p.index_id, i.name AS IndexName
                 FROM sys.allocation_units a
                 JOIN sys.partitions p ON p.hobt_id = a.container_id
                 JOIN sys.tables t ON t.object_id = p.object_id
+                JOIN sys.indexes i ON i.object_id = p.object_id AND i.index_id = p.index_id
                 WHERE a.type IN (1, 3)
             )
-            SELECT TOP (@limit) h.*, n.TableName
+            SELECT TOP (@limit) h.*, n.TableName, n.index_id, n.IndexName
             FROM history h LEFT JOIN names n ON n.allocation_unit_id = h.AllocUnitId
             WHERE (@operation = N'' OR [Operation] = @operation OR
                    (@operation = N'UPDATE' AND [Operation] IN ('LOP_MODIFY_ROW','LOP_MODIFY_COLUMNS')))
               AND (@tx = N'' OR LOWER([Transaction ID]) = LOWER(@tx))
+              AND (@hideZero = 0 OR [Transaction ID] IS NULL OR [Transaction ID] <> '0000:00000000')
+              AND (@hideSystem = 0 OR IsSystem = 0)
               AND (@status = N'' OR TransactionStatus = @status)
               AND (@username = N'' OR CHARINDEX(@username, h.Username COLLATE Latin1_General_100_CI_AS) > 0)
               AND (@table = N'' OR CHARINDEX(LOWER(@table), LOWER(n.TableName)) > 0
@@ -115,6 +130,8 @@ public sealed class TransactionLogReader : ITransactionLogReader
             """;
         command.Parameters.Add("@limit", SqlDbType.Int).Value = limit;
         command.Parameters.Add("@live", SqlDbType.Bit).Value = backupPath == null;
+        command.Parameters.Add("@hideZero", SqlDbType.Bit).Value = filter.HideZero;
+        command.Parameters.Add("@hideSystem", SqlDbType.Bit).Value = filter.HideSystem;
         command.Parameters.Add("@operation", SqlDbType.NVarChar, -1).Value = insertsOnly ? "LOP_INSERT_ROWS" : filter.Operation;
         command.Parameters.Add("@table", SqlDbType.NVarChar, -1).Value = filter.Table;
         command.Parameters.Add("@tx", SqlDbType.NVarChar, -1).Value = filter.TransactionId;
@@ -132,13 +149,18 @@ public sealed class TransactionLogReader : ITransactionLogReader
         {
             cancellationToken.ThrowIfCancellationRequested();
             rows.Add(new LogRecord(reader.GetString(0), Value(1), Value(2), Value(3),
-                string.IsNullOrWhiteSpace(Value(4)) ? Value(19) : Value(4), Value(5), Value(6), Value(7))
+                string.IsNullOrWhiteSpace(Value(4)) ? Value(22) : Value(4), Value(5), Value(6), Value(7))
             {
                 BeginTime = reader.IsDBNull(15) ? null : reader.GetDateTime(15),
                 PageSequence = reader.GetInt64(16),
                 Username = Value(17),
                 TransactionStatus = reader.GetString(18),
-                TableName = Value(19),
+                IsSystemTransaction = reader.GetInt32(19) == 1,
+                IsCompensation = !reader.IsDBNull(20) && reader.GetInt32(20) == 1,
+                ChangeSequence = reader.GetInt64(21),
+                TableName = Value(22),
+                IndexId = reader.IsDBNull(23) ? null : reader.GetInt32(23),
+                IndexName = Value(24),
                 AllocationId = reader.IsDBNull(8) ? null : Convert.ToInt64(reader.GetValue(8)),
                 Image = reader.IsDBNull(9) ? null : (byte[])reader.GetValue(9),
                 Modification = !reader.IsDBNull(14) || reader.IsDBNull(10) || reader.IsDBNull(11) || reader.IsDBNull(12) || reader.IsDBNull(13)
@@ -161,12 +183,16 @@ public sealed class TransactionLogReader : ITransactionLogReader
             SELECT a.allocation_unit_id, c.column_id, c.name,
                    TYPE_NAME(c.system_type_id), c.max_length, c.is_nullable,
                    CONVERT(int, COLLATIONPROPERTY(c.collation_name, 'CodePage')), c.is_identity,
-                   QUOTENAME(DB_NAME()) + N'.' + QUOTENAME(SCHEMA_NAME(t.schema_id)) + N'.' + QUOTENAME(t.name)
+                   QUOTENAME(DB_NAME()) + N'.' + QUOTENAME(SCHEMA_NAME(t.schema_id)) + N'.' + QUOTENAME(t.name),
+                   CONVERT(int, COALESCE(k.key_ordinal, 0))
             FROM sys.allocation_units a
             JOIN sys.partitions p ON p.hobt_id = a.container_id
             JOIN sys.tables t ON t.object_id = p.object_id
             JOIN sys.indexes i ON i.object_id = t.object_id AND i.index_id = p.index_id
             JOIN sys.columns c ON c.object_id = t.object_id
+            LEFT JOIN sys.indexes pk ON pk.object_id = t.object_id AND pk.is_primary_key = 1 AND pk.is_disabled = 0
+            LEFT JOIN sys.index_columns k ON k.object_id = pk.object_id AND k.index_id = pk.index_id
+                AND k.column_id = c.column_id AND k.key_ordinal > 0
             WHERE a.type = 1 AND p.data_compression = 0 AND t.is_ms_shipped = 0
               AND a.allocation_unit_id IN (SELECT TRY_CONVERT(bigint, value) FROM STRING_SPLIT(@ids, ','))
               AND (i.type = 0 OR (i.type = 1 AND i.is_unique = 1 AND NOT EXISTS (
@@ -191,7 +217,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
             }
             columns.Add(new(schema.GetInt32(1), schema.GetString(2),
                 schema.IsDBNull(3) ? "unknown" : schema.GetString(3), schema.GetInt16(4), schema.GetBoolean(5),
-                schema.IsDBNull(6) ? null : schema.GetInt32(6), schema.GetBoolean(7)));
+                schema.IsDBNull(6) ? null : schema.GetInt32(6), schema.GetBoolean(7), schema.GetInt32(9)));
         }
         await schema.CloseAsync().ConfigureAwait(false);
         var sample = rows.Select(r => (r.Image != null || r.HasChanges) && r.AllocationId is long id && layouts.TryGetValue(id, out var columns)
