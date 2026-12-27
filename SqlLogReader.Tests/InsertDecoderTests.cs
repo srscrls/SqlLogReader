@@ -87,7 +87,7 @@ public class InsertDecoderTests
     }
 
     [Fact]
-    public void GeneratesQuotedIdentityInsertAndGuardedByteExactDelete()
+    public void GeneratesQuotedIdentityInsertAndReadableDelete()
     {
         var row = Insert("3000080001000000020000010015004F0027004200") with
         {
@@ -102,16 +102,11 @@ public class InsertDecoderTests
         Assert.Contains("SET IDENTITY_INSERT [Demo].[dbo].[Order] ON;", result.RedoSql);
         Assert.Contains("([Id], [A]]B])", result.RedoSql);
         Assert.Contains("VALUES (1, N'O''B');", result.RedoSql);
-        Assert.Contains("DELETE TOP (1)", result.UndoSql);
-        Assert.Contains("[Id] = 1", result.UndoSql);
-        Assert.Contains("DATALENGTH([A]]B]) = 6", result.UndoSql);
-        Assert.Contains("0x4F0027004200", result.UndoSql);
-        Assert.Contains("COUNT_BIG(*)", result.UndoSql);
-        Assert.EndsWith(") = 1;", result.UndoSql);
+        Assert.Equal("DELETE FROM [Demo].[dbo].[Order]\nWHERE [Id] = 1\n  AND [A]]B] = N'O''B';", result.UndoSql);
     }
 
     [Theory]
-    [InlineData("10000800FEFFFFFF020000", "N''", "DATALENGTH([Name]) = 0")]
+    [InlineData("10000800FEFFFFFF020000", "N''", "[Name] = N''")]
     [InlineData("10000800FEFFFFFF020002", "NULL", "[Name] IS NULL")]
     public void SqlDistinguishesNullAndEmpty(string hex, string literal, string predicate)
     {

@@ -50,7 +50,7 @@
         <TextBlock DockPanel.Dock="Bottom" Text="{Binding Status}" Margin="0,12,0,0" TextWrapping="Wrap"/>
         <StackPanel DockPanel.Dock="Bottom">
             <TextBlock Margin="0,10,0,5" FontWeight="SemiBold"
-                       Text="Selected insert · interpreted using the current schema · commit status unknown"/>
+                       Text="Preview only · current schema · commit status unknown · DELETE can match multiple rows"/>
             <TabControl Height="155">
                 <TabItem Header="Decoded values">
                     <TextBox IsReadOnly="True" FontFamily="Consolas" Padding="6"

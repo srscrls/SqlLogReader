@@ -34,40 +34,22 @@ internal sealed class InsertSqlBuilder
             literal = "'" + value + "'";
         values.Add(literal);
 
-        // SQL equality can ignore case, accents and trailing spaces. Compare stored bytes.
-        predicates.Add(column.Type is "nvarchar" or "varchar" or "varbinary"
-            ? $"DATALENGTH({name}) = {bytes.Length} AND CONVERT(varbinary(max), {name}) = 0x{Convert.ToHexString(bytes)}"
-            : $"{name} = {literal}");
+        predicates.Add($"{name} = {literal}");
     }
 
     public string? Insert(string? table)
     {
         if (table is null) return null;
         string insert = $"INSERT INTO {table} ({string.Join(", ", names)})\nVALUES ({string.Join(", ", values)});";
-        if (!identity) return insert;
-        return $"""
-            SET IDENTITY_INSERT {table} ON;
-            BEGIN TRY
-                {insert}
-            END TRY
-            BEGIN CATCH
-                SET IDENTITY_INSERT {table} OFF;
-                THROW;
-            END CATCH;
-            SET IDENTITY_INSERT {table} OFF;
-            """;
+        return identity
+            ? $"SET IDENTITY_INSERT {table} ON;\n{insert}\nSET IDENTITY_INSERT {table} OFF;"
+            : insert;
     }
 
     public string? Delete(string? table)
     {
         if (table is null) return null;
         string match = string.Join("\n  AND ", predicates);
-        return $"""
-            -- Undo only when exactly one row matches all original values.
-            DELETE TOP (1) FROM {table}
-            WHERE {match}
-              AND (SELECT COUNT_BIG(*) FROM {table} WITH (UPDLOCK, HOLDLOCK)
-                   WHERE {match}) = 1;
-            """;
+        return $"DELETE FROM {table}\nWHERE {match};";
     }
 }
