@@ -18,7 +18,7 @@
                     <StackPanel Margin="0,0,8,0">
                         <TextBlock Text="Status"/>
                         <ComboBox ItemsSource="{Binding Statuses}" SelectedItem="{Binding TransactionStatus}"
-                                  Padding="5" ToolTip="Open requires a live active transaction. Unknown means the outcome is unavailable."/>
+                                  Padding="5" ToolTip="Open means the live log contains a BEGIN without a COMMIT or ABORT. Incomplete backup transactions show Unknown."/>
                     </StackPanel>
                     <StackPanel Margin="0,0,8,0">
                         <TextBlock Text="Username"/>

@@ -67,19 +67,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
                 string.Join(", ", Enumerable.Repeat("DEFAULT", 63)) + ")";
             command.Parameters.Add("@path", SqlDbType.NVarChar, -1).Value = backupPath;
         }
-        // Never infer an open transaction from a missing end record. Match the
-        // live BEGIN by both engine transaction ID and LSN (IDs can be reused).
-        string activeJoin = backupPath == null ? """
-            LEFT JOIN sys.dm_tran_database_transactions activeTx
-              ON activeTx.database_id = DB_ID()
-             AND activeTx.transaction_id = [Xact ID]
-             AND [Operation] = 'LOP_BEGIN_XACT'
-             AND activeTx.database_transaction_begin_lsn =
-                 CONVERT(bigint, TRY_CONVERT(binary(4), LEFT([Current LSN],8),2)) * 1000000000000000
-               + CONVERT(bigint, TRY_CONVERT(binary(4), SUBSTRING([Current LSN],10,8),2)) * 100000
-               + CONVERT(int, TRY_CONVERT(binary(2), RIGHT([Current LSN],4),2))
-            """ : "";
-        string openCase = backupPath == null ? "WHEN activeTx.transaction_id IS NOT NULL THEN 1" : "";
+        // A backup can end before the transaction does. Only infer Open from a live BEGIN.
         command.CommandText = $"""
             WITH history AS (
             SELECT [Current LSN], [Transaction ID], [Operation],
@@ -100,11 +88,11 @@ public sealed class TransactionLogReader : ITransactionLogReader
                 CASE MAX(CASE WHEN [Transaction ID] IS NULL OR [Transaction ID] = '0000:00000000' THEN 0
                               WHEN [Operation] = 'LOP_ABORT_XACT' THEN 3
                               WHEN [Operation] = 'LOP_COMMIT_XACT' THEN 2
-                              {openCase} ELSE 0 END) OVER (PARTITION BY [Transaction ID])
+                              WHEN @live = 1 AND [Operation] = 'LOP_BEGIN_XACT' THEN 1
+                              ELSE 0 END) OVER (PARTITION BY [Transaction ID])
                     WHEN 3 THEN N'Rolled back' WHEN 2 THEN N'Committed'
                     WHEN 1 THEN N'Open' ELSE N'Unknown' END AS TransactionStatus
             FROM {source}
-            {activeJoin}
             ), names AS (
                 SELECT a.allocation_unit_id, SCHEMA_NAME(t.schema_id) + N'.' + t.name AS TableName
                 FROM sys.allocation_units a
@@ -126,6 +114,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
             ORDER BY [Current LSN] DESC;
             """;
         command.Parameters.Add("@limit", SqlDbType.Int).Value = limit;
+        command.Parameters.Add("@live", SqlDbType.Bit).Value = backupPath == null;
         command.Parameters.Add("@operation", SqlDbType.NVarChar, -1).Value = insertsOnly ? "LOP_INSERT_ROWS" : filter.Operation;
         command.Parameters.Add("@table", SqlDbType.NVarChar, -1).Value = filter.Table;
         command.Parameters.Add("@tx", SqlDbType.NVarChar, -1).Value = filter.TransactionId;
