@@ -73,7 +73,7 @@ public partial class ProcedureTests(ITestOutputHelper output)
                 var isolated = Assert.Single(DdlDecoder.Decode(rows.Where(r =>
                     r.TransactionId == operations[3].Row.TransactionId)));
                 Assert.Equal("DROP", isolated.Action);
-                if (kind is "Encrypted" or "Large")
+                if (kind == "Encrypted" || (kind == "Large" && source == null))
                 {
                     Assert.All(operations, o => Assert.Equal(kind == "Large" ? "Incomplete LOB" : "Encrypted or unsupported", o.Recovery));
                     if (kind == "Large")
@@ -97,7 +97,8 @@ public partial class ProcedureTests(ITestOutputHelper output)
                 string drop = $"DROP PROCEDURE {name};";
                 Assert.Equal(new[] { Create(1), Alter(2), Alter(3), drop }, operations.Select(o => o.Sql));
                 Assert.Equal(new[] { drop, Alter(1), Alter(2), Create(3) }, operations.Select(o => o.Undo));
-                Assert.Equal(Create(3), isolated.Undo);
+                if (kind == "Large") Assert.Null(isolated.Undo);
+                else Assert.Equal(Create(3), isolated.Undo);
 
                 // Execute only after exact comparison against these generated test definitions.
                 for (int i = 3; i >= 0; i--)

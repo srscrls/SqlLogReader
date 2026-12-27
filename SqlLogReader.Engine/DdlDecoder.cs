@@ -50,9 +50,7 @@ public static class DdlDecoder
                 }
                 catch (DecoderFallbackException) { continue; }
             }
-            if (r.Catalog != "sysobjvalues" || Word(b, 2) != 17 || b[4] != 1 ||
-                Number(b, 9) != 1 || Number(b, 13) != 0 || Word(b, 17) != 6 || Word(b, 20) != 2 ||
-                Word(b, 22) != 32 || (Word(b, 24) & 0x7fff) != b.Length || Word(b, 26) != 0x138) continue;
+            if (r.Catalog != "sysobjvalues" || !ModuleFragments.IsDefinition(b)) continue;
             int id = Number(b, 5);
             bool offRow = (Word(b, 24) & 0x8000) != 0;
             string? text = null;
@@ -131,16 +129,13 @@ public static class DdlDecoder
     private static byte[]? ReadFragments(byte[] root, string transaction,
         Dictionary<(string?, string?, string?), RowModification> fragments)
     {
-        if (root.Length < 56 || (root.Length - 44) % 12 != 0 || Word(root, 32) != 4) return null;
         using var buffer = new MemoryStream();
-        for (int pos = 44; pos < root.Length; pos += 12)
+        foreach (var (page, slot, end) in ModuleFragments.Pointers(root))
         {
-            string page = $"{Word(root, pos + 8):x4}:{Number(root, pos + 4):x8}";
-            var key = (transaction, page, Word(root, pos + 10).ToString());
-            if (!fragments.TryGetValue(key, out var fragment) ||
-                Number(root, pos) != buffer.Length + fragment.NewBytes.Length) return null;
+            if (!fragments.TryGetValue((transaction, page, slot), out var fragment) ||
+                end != buffer.Length + fragment.NewBytes.Length) return null;
             buffer.Write(fragment.NewBytes);
         }
-        return buffer.ToArray();
+        return buffer.Length == 0 ? null : buffer.ToArray();
     }
 }

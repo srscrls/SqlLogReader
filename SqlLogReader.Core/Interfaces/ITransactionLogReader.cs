@@ -6,5 +6,5 @@ public interface ITransactionLogReader
 {
     Task<IReadOnlyList<LogRecord>> ReadAsync(string server, string database,
         int limit, bool trustServerCertificate, CancellationToken cancellationToken, bool insertsOnly = false,
-        string? backupPath = null, LogFilter? filter = null);
+        string? backupPath = null, LogFilter? filter = null, bool useVss = false);
 }

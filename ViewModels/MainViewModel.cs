@@ -147,6 +147,7 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private string backupPath = "";
     [ObservableProperty] private string rowLimit = "1000";
     [ObservableProperty] private bool trustServerCertificate;
+    [ObservableProperty] private bool useVss;
     [ObservableProperty] private string status = "Enter a test database to begin.";
 
     [RelayCommand(IncludeCancelCommand = true)]
@@ -176,7 +177,7 @@ public partial class MainViewModel : ObservableObject
         try
         {
             var result = await reader.ReadAsync(Server, Database, limit, TrustServerCertificate, token,
-                backupPath: path, filter: filter);
+                backupPath: path, filter: filter, useVss: path == null && UseVss);
             token.ThrowIfCancellationRequested();
             var (decoded, groups, operations) = await Task.Run(() =>
             {

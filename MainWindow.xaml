@@ -132,6 +132,19 @@
                 <Button Content="Read log" Command="{Binding ReadCommand}" Padding="16,5" Background="#15588A" Foreground="White"/>
                 <Button Content="Cancel" Command="{Binding ReadCancelCommand}" Padding="10,5" Margin="6,0,14,0"/>
                 <CheckBox Content="Trust server certificate" VerticalAlignment="Center" IsChecked="{Binding TrustServerCertificate}"/>
+                <CheckBox Content="Use VSS for large log records" IsChecked="{Binding UseVss}"
+                          Margin="14,0,0,0" VerticalAlignment="Center"
+                          ToolTip="Local SQL Server only. Requests administrator access to temporarily snapshot the log volume when large procedure records need recovery.">
+                    <CheckBox.Style>
+                        <Style TargetType="CheckBox">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding UseBackup}" Value="True">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </CheckBox.Style>
+                </CheckBox>
                 <Button DockPanel.Dock="Right" Content="Details…" Padding="16,5" Click="OpenDetails" ToolTip="Open command details (Enter)">
                     <Button.Style>
                         <Style TargetType="Button">

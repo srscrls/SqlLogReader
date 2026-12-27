@@ -9,7 +9,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
 {
     public async Task<IReadOnlyList<LogRecord>> ReadAsync(string server, string database,
         int limit, bool trustServerCertificate, CancellationToken cancellationToken, bool insertsOnly = false,
-        string? backupPath = null, LogFilter? filter = null)
+        string? backupPath = null, LogFilter? filter = null, bool useVss = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(server);
         ArgumentException.ThrowIfNullOrWhiteSpace(database);
@@ -30,7 +30,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         if (backupPath != null)
             await ValidateBackupAsync(connection, backupPath, cancellationToken).ConfigureAwait(false);
-        return await ReadSampleAsync(connection, null, limit, insertsOnly, cancellationToken, backupPath, filter).ConfigureAwait(false);
+        return await ReadSampleAsync(connection, null, limit, insertsOnly, cancellationToken, backupPath, filter, useVss).ConfigureAwait(false);
     }
 
     private static async Task ValidateBackupAsync(SqlConnection connection, string path, CancellationToken token)
@@ -54,7 +54,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
 
     internal static async Task<IReadOnlyList<LogRecord>> ReadSampleAsync(SqlConnection connection,
         SqlTransaction? transaction, int limit, bool insertsOnly, CancellationToken cancellationToken,
-        string? backupPath = null, LogFilter? filter = null)
+        string? backupPath = null, LogFilter? filter = null, bool useVss = false)
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
@@ -95,7 +95,9 @@ public sealed class TransactionLogReader : ITransactionLogReader
                 CONVERT(int, [Flag Bits]) & 1 AS Compensation,
                 COUNT_BIG(CASE WHEN [Operation] IN ('LOP_INSERT_ROWS','LOP_DELETE_ROWS','LOP_MODIFY_ROW','LOP_MODIFY_COLUMNS')
                     AND [Context] IN ('LCX_HEAP','LCX_CLUSTERED','LCX_INDEX_LEAF','LCX_MARK_AS_GHOST') THEN 1 END)
-                    OVER (PARTITION BY [Transaction ID] ORDER BY [Current LSN] ROWS UNBOUNDED PRECEDING) AS ChangeSequence
+                    OVER (PARTITION BY [Transaction ID] ORDER BY [Current LSN] ROWS UNBOUNDED PRECEDING) AS ChangeSequence,
+                CASE WHEN [Context]='LCX_TEXT_MIX' AND [Log Record Length]=8116 AND [Operation]='LOP_MODIFY_ROW'
+                    THEN [Log Record] END AS PhysicalPrefix
             FROM {source}
             ), names AS (
                 SELECT a.allocation_unit_id, SCHEMA_NAME(t.schema_id) + N'.' + t.name AS TableName,
@@ -141,6 +143,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
         // Finding the newest LSNs can require scanning the entire backup.
         command.CommandTimeout = backupPath == null ? 30 : 180;
 
+        var media = new LogMedia();
         var rows = new List<LogRecord>(limit);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         string? Value(int i) => reader.IsDBNull(i) ? null : reader.GetValue(i).ToString();
@@ -148,7 +151,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
         {
             cancellationToken.ThrowIfCancellationRequested();
             rows.Add(new LogRecord(reader.GetString(0), Value(1), Value(2), Value(3),
-                string.IsNullOrWhiteSpace(Value(4)) ? Value(21) ?? Value(24) : Value(4), Value(5), Value(6), Value(7))
+                string.IsNullOrWhiteSpace(Value(4)) ? Value(22) ?? Value(25) : Value(4), Value(5), Value(6), Value(7))
             {
                 BeginTime = reader.IsDBNull(15) ? null : reader.GetDateTime(15),
                 PageSequence = reader.GetInt64(16),
@@ -156,12 +159,12 @@ public sealed class TransactionLogReader : ITransactionLogReader
                 TransactionStatus = reader.GetString(18),
                 IsCompensation = !reader.IsDBNull(19) && reader.GetInt32(19) == 1,
                 ChangeSequence = reader.GetInt64(20),
-                TableName = Value(21),
-                IndexId = reader.IsDBNull(22) ? null : reader.GetInt32(22),
-                IndexName = Value(23),
-                Catalog = Value(24),
-                DatabaseCodePage = reader.IsDBNull(25) ? null : reader.GetInt32(25),
-                ObjectSchema = Value(26),
+                TableName = Value(22),
+                IndexId = reader.IsDBNull(23) ? null : reader.GetInt32(23),
+                IndexName = Value(24),
+                Catalog = Value(25),
+                DatabaseCodePage = reader.IsDBNull(26) ? null : reader.GetInt32(26),
+                ObjectSchema = Value(27),
                 AllocationId = reader.IsDBNull(8) ? null : Convert.ToInt64(reader.GetValue(8)),
                 Image = reader.IsDBNull(9) ? null : (byte[])reader.GetValue(9),
                 Modification = !reader.IsDBNull(14) || reader.IsDBNull(10) || reader.IsDBNull(11) || reader.IsDBNull(12) || reader.IsDBNull(13)
@@ -170,9 +173,29 @@ public sealed class TransactionLogReader : ITransactionLogReader
                 ColumnChanges = reader.IsDBNull(14) || reader.IsDBNull(12) || reader.IsDBNull(13)
                     ? null : ColumnChangeReader.Parse((byte[])reader[14], (byte[])reader[12], (byte[])reader[13])
             });
+            if (reader[21] is byte[] prefix) media.Add(rows[^1], prefix);
         }
         await reader.CloseAsync().ConfigureAwait(false);
         rows.Reverse();
+        media.LimitToModules(rows);
+        if (media.Lsns.Any() && (backupPath != null || useVss))
+        {
+            if (backupPath != null)
+            {
+                try
+                {
+                    if (Path.IsPathFullyQualified(backupPath) && File.Exists(backupPath))
+                        media.ReadBackup(backupPath, cancellationToken);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Server-only media is still readable through fn_dump_dblog.
+                    media = new LogMedia();
+                }
+            }
+            else await VssReader.ReadAsync(connection, media, cancellationToken).ConfigureAwait(false);
+            media.Apply(rows);
+        }
         var ids = rows.Where(r => (r.Image != null || r.HasChanges) && r.AllocationId.HasValue)
             .Select(r => r.AllocationId!.Value).Distinct().ToArray();
         if (ids.Length == 0) return rows;
