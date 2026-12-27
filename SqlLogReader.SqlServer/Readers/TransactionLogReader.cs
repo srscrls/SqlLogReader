@@ -118,6 +118,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
                    (@operation = N'UPDATE' AND [Operation] IN ('LOP_MODIFY_ROW','LOP_MODIFY_COLUMNS')))
               AND (@tx = N'' OR LOWER([Transaction ID]) = LOWER(@tx))
               AND (@status = N'' OR TransactionStatus = @status)
+              AND (@username = N'' OR CHARINDEX(@username, h.Username COLLATE Latin1_General_100_CI_AS) > 0)
               AND (@table = N'' OR CHARINDEX(LOWER(@table), LOWER(n.TableName)) > 0
                    OR CHARINDEX(LOWER(@table), LOWER([AllocUnitName])) > 0)
               AND (@from IS NULL OR Started >= @from)
@@ -129,6 +130,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
         command.Parameters.Add("@table", SqlDbType.NVarChar, -1).Value = filter.Table;
         command.Parameters.Add("@tx", SqlDbType.NVarChar, -1).Value = filter.TransactionId;
         command.Parameters.Add("@status", SqlDbType.NVarChar, -1).Value = filter.TransactionStatus;
+        command.Parameters.Add("@username", SqlDbType.NVarChar, -1).Value = filter.Username;
         command.Parameters.Add("@from", SqlDbType.DateTime2).Value = (object?)filter.From ?? DBNull.Value;
         command.Parameters.Add("@until", SqlDbType.DateTime2).Value = (object?)filter.Until ?? DBNull.Value;
         // Finding the newest LSNs can require scanning the entire backup.

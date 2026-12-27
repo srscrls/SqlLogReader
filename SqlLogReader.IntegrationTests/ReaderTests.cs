@@ -65,7 +65,8 @@ public class ReaderTests
         var filtered = await reader.ReadAsync(settings.DataSource, settings.InitialCatalog, 2,
             settings.TrustServerCertificate, default, true, path,
             new LogFilter(Table: "dbo.LogReaderInsertDemo", TransactionId: insert.TransactionId!,
-                From: insert.BeginTime, Until: insert.BeginTime.Value.AddMilliseconds(1), TransactionStatus: "Rolled back"));
+                From: insert.BeginTime, Until: insert.BeginTime.Value.AddMilliseconds(1), TransactionStatus: "Rolled back",
+                Username: insert.Username.Split('\\').Last().ToUpperInvariant()));
         Assert.Equal(2, filtered.Count);
         Assert.All(filtered, r => Assert.Equal("LOP_INSERT_ROWS", r.Operation));
         Assert.All(filtered, r => Assert.Equal(insert.BeginTime, r.BeginTime));
@@ -101,7 +102,8 @@ public class ReaderTests
                 """;
             var login = (string)(await command.ExecuteScalarAsync())!;
             var open = Assert.Single(await TransactionLogReader.ReadSampleAsync(connection, tx, 1, false, default,
-                filter: new("LOP_INSERT_ROWS", name, TransactionStatus: "Open")));
+                filter: new("LOP_INSERT_ROWS", name, TransactionStatus: "Open",
+                    Username: login.Split('\\').Last().ToUpperInvariant())));
             Assert.Equal("Open", open.TransactionStatus);
             Assert.Equal(login, open.Username);
             Assert.NotNull(open.TransactionId);
@@ -119,6 +121,8 @@ public class ReaderTests
             Assert.Contains(closed, r => r.Lsn == open.Lsn);
             Assert.All(closed, r => Assert.Equal(status, r.TransactionStatus));
             Assert.All(closed, r => Assert.Equal(login, r.Username));
+            Assert.Empty(await TransactionLogReader.ReadSampleAsync(connection, null, 1, false, default,
+                filter: filter with { Username = login + "_no_match" }));
             Assert.Empty(await TransactionLogReader.ReadSampleAsync(connection, null, 1, false, default,
                 filter: filter with { TransactionStatus = "Open" }));
         }

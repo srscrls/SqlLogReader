@@ -5,6 +5,19 @@ namespace SqlLogReader.Tests;
 
 public class LogFilterTests
 {
+    [Fact]
+    public void UsernameMatchesLiteralLoginFragmentsAndExcludesUnresolvedLogins()
+    {
+        var row = new LogRecord("1", "tx", "LOP_INSERT_ROWS", null, null, null, null, null)
+            { Username = @"DOMAIN\Test_User", TransactionStatus = "Committed" };
+        var filter = new LogFilter(Username: @"main\TEST_", TransactionStatus: "Committed");
+        Assert.True(filter.Matches(row));
+        Assert.False(filter.Matches(row with { Username = null }));
+        Assert.False(filter.Matches(row with { TransactionStatus = "Open" }));
+        Assert.False(new LogFilter(Username: "%").Matches(row));
+        Assert.True(new LogFilter().Matches(row with { Username = null }));
+    }
+
     [Theory]
     [InlineData("Open")]
     [InlineData("Committed")]

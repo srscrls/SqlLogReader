@@ -21,6 +21,11 @@
                                   Padding="5" ToolTip="Open requires a live active transaction. Unknown means the outcome is unavailable."/>
                     </StackPanel>
                     <StackPanel Margin="0,0,8,0">
+                        <TextBlock Text="Username"/>
+                        <TextBox Padding="5" Text="{Binding Username, UpdateSourceTrigger=PropertyChanged}"
+                                 ToolTip="Match any part of the login or domain, ignoring case"/>
+                    </StackPanel>
+                    <StackPanel Margin="0,0,8,0">
                         <TextBlock Text="Table contains"/>
                         <TextBox Padding="5" Text="{Binding Table, UpdateSourceTrigger=PropertyChanged}" ToolTip="Part of a table or allocation unit name"/>
                     </StackPanel>
