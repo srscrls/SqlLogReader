@@ -20,7 +20,14 @@ public static class InsertDecoder
             return Skip("No supported current layout. Check metadata visibility, compression and index type.");
         try
         {
-            return record with { Details = Parse(bytes, columns), DecodeStatus = "Decoded" };
+            var sql = new InsertSqlBuilder();
+            var details = Parse(bytes, columns, sql);
+            return record with
+            {
+                Details = details, DecodeStatus = "Decoded",
+                RedoSql = sql.Insert(record.QualifiedTable),
+                UndoSql = sql.Delete(record.QualifiedTable)
+            };
         }
         catch (InvalidDataException ex) { return Skip(ex.Message); }
         catch (DecoderFallbackException) { return Skip("Invalid text for the column encoding."); }
@@ -41,7 +48,7 @@ public static class InsertDecoder
         if (!valid) throw new InvalidDataException(message);
     }
 
-    private static string Parse(byte[] data, IReadOnlyList<ColumnLayout> columns)
+    private static string Parse(byte[] data, IReadOnlyList<ColumnLayout> columns, InsertSqlBuilder sql)
     {
         int Word(int offset)
         {
@@ -85,10 +92,13 @@ public static class InsertDecoder
                 if (!missing)
                     value = col.Type switch
                     {
-                        "nvarchar" => JsonSerializer.Serialize(Unicode.GetString(data, start, end - start)),
-                        "varchar" => JsonSerializer.Serialize(VarcharEncoding(col).GetString(data, start, end - start)),
+                        "nvarchar" => Unicode.GetString(data, start, end - start),
+                        "varchar" => VarcharEncoding(col).GetString(data, start, end - start),
                         _ => "0x" + Convert.ToHexString(data.AsSpan(start, end - start))
                     };
+                sql.Add(col, missing ? null : value, data.AsSpan(start, end - start));
+                if (!missing && col.Type is ("nvarchar" or "varchar"))
+                    value = JsonSerializer.Serialize(value);
                 start = end;
             }
             else
@@ -104,12 +114,13 @@ public static class InsertDecoder
                 if (!missing)
                     value = size switch
                     {
-                        1 => span[0].ToString(),
-                        2 => BinaryPrimitives.ReadInt16LittleEndian(span).ToString(),
-                        4 => BinaryPrimitives.ReadInt32LittleEndian(span).ToString(),
-                        8 => BinaryPrimitives.ReadInt64LittleEndian(span).ToString(),
+                        1 => span[0].ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        2 => BinaryPrimitives.ReadInt16LittleEndian(span).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        4 => BinaryPrimitives.ReadInt32LittleEndian(span).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        8 => BinaryPrimitives.ReadInt64LittleEndian(span).ToString(System.Globalization.CultureInfo.InvariantCulture),
                         _ => new Guid(span).ToString()
                     };
+                sql.Add(col, missing ? null : value, span);
                 position += size;
             }
             output.AppendLine($"{col.Name} ({col.Type}) = {value}");

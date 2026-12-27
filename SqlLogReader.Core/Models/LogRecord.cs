@@ -7,7 +7,10 @@ public sealed record LogRecord(string Lsn, string? TransactionId, string? Operat
     public byte[]? Image { get; init; }
     public IReadOnlyList<ColumnLayout>? Columns { get; init; }
     public string? DecodeStatus { get; init; }
+    public string? QualifiedTable { get; init; }
+    public string? RedoSql { get; init; }
+    public string? UndoSql { get; init; }
     public string? Details { get; init; }
 }
 
-public sealed record ColumnLayout(int Ordinal, string Name, string Type, int Size, bool Nullable, int? CodePage = null);
+public sealed record ColumnLayout(int Ordinal, string Name, string Type, int Size, bool Nullable, int? CodePage = null, bool IsIdentity = false);

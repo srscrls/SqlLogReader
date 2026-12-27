@@ -87,6 +87,51 @@ public class InsertDecoderTests
     }
 
     [Fact]
+    public void GeneratesQuotedIdentityInsertAndGuardedByteExactDelete()
+    {
+        var row = Insert("3000080001000000020000010015004F0027004200") with
+        {
+            QualifiedTable = "[Demo].[dbo].[Order]",
+            Columns = new ColumnLayout[]
+            {
+                new(1, "Id", "int", 4, false, IsIdentity: true),
+                new(2, "A]B", "nvarchar", 40, true)
+            }
+        };
+        var result = InsertDecoder.Decode(row);
+        Assert.Contains("SET IDENTITY_INSERT [Demo].[dbo].[Order] ON;", result.RedoSql);
+        Assert.Contains("([Id], [A]]B])", result.RedoSql);
+        Assert.Contains("VALUES (1, N'O''B');", result.RedoSql);
+        Assert.Contains("DELETE TOP (1)", result.UndoSql);
+        Assert.Contains("[Id] = 1", result.UndoSql);
+        Assert.Contains("DATALENGTH([A]]B]) = 6", result.UndoSql);
+        Assert.Contains("0x4F0027004200", result.UndoSql);
+        Assert.Contains("COUNT_BIG(*)", result.UndoSql);
+        Assert.EndsWith(") = 1;", result.UndoSql);
+    }
+
+    [Theory]
+    [InlineData("10000800FEFFFFFF020000", "N''", "DATALENGTH([Name]) = 0")]
+    [InlineData("10000800FEFFFFFF020002", "NULL", "[Name] IS NULL")]
+    public void SqlDistinguishesNullAndEmpty(string hex, string literal, string predicate)
+    {
+        var result = InsertDecoder.Decode(Insert(hex) with { QualifiedTable = "[Demo].[dbo].[T]" });
+        Assert.Contains($"VALUES (-2, {literal});", result.RedoSql);
+        Assert.Contains(predicate, result.UndoSql);
+    }
+
+    [Fact]
+    public void NoSqlForMissingTableOrInvalidImage()
+    {
+        var unknown = InsertDecoder.Decode(Insert("10000800FEFFFFFF020002"));
+        var invalid = InsertDecoder.Decode(Insert("30") with { QualifiedTable = "[dbo].[T]" });
+        Assert.Null(unknown.RedoSql);
+        Assert.Null(unknown.UndoSql);
+        Assert.Null(invalid.RedoSql);
+        Assert.Null(invalid.UndoSql);
+    }
+
+    [Fact]
     public void IgnoresIndexRecords()
     {
         var row = Insert("10000800FEFFFFFF020002") with { Context = "LCX_INDEX_LEAF" };

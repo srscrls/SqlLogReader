@@ -63,7 +63,8 @@ public sealed class TransactionLogReader : ITransactionLogReader
         metadata.CommandText = """
             SELECT a.allocation_unit_id, c.column_id, c.name,
                    TYPE_NAME(c.system_type_id), c.max_length, c.is_nullable,
-                   CONVERT(int, COLLATIONPROPERTY(c.collation_name, 'CodePage'))
+                   CONVERT(int, COLLATIONPROPERTY(c.collation_name, 'CodePage')), c.is_identity,
+                   QUOTENAME(DB_NAME()) + N'.' + QUOTENAME(SCHEMA_NAME(t.schema_id)) + N'.' + QUOTENAME(t.name)
             FROM sys.allocation_units a
             JOIN sys.partitions p ON p.hobt_id = a.container_id
             JOIN sys.tables t ON t.object_id = p.object_id
@@ -80,18 +81,22 @@ public sealed class TransactionLogReader : ITransactionLogReader
             ORDER BY a.allocation_unit_id, c.column_id;
             """;
         metadata.Parameters.Add("@ids", SqlDbType.NVarChar, -1).Value = string.Join(",", ids);
+        var tables = new Dictionary<long, string>();
         var layouts = new Dictionary<long, List<ColumnLayout>>();
         await using var schema = await metadata.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await schema.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
             var id = schema.GetInt64(0);
             if (!layouts.TryGetValue(id, out var columns))
+            {
                 layouts[id] = columns = new();
+                if (!schema.IsDBNull(8)) tables[id] = schema.GetString(8);
+            }
             columns.Add(new(schema.GetInt32(1), schema.GetString(2),
                 schema.IsDBNull(3) ? "unknown" : schema.GetString(3), schema.GetInt16(4), schema.GetBoolean(5),
-                schema.IsDBNull(6) ? null : schema.GetInt32(6)));
+                schema.IsDBNull(6) ? null : schema.GetInt32(6), schema.GetBoolean(7)));
         }
         return rows.Select(r => r.Image != null && r.AllocationId is long id && layouts.TryGetValue(id, out var columns)
-            ? r with { Columns = columns } : r).ToArray();
+            ? r with { Columns = columns, QualifiedTable = tables.GetValueOrDefault(id) } : r).ToArray();
     }
 }
