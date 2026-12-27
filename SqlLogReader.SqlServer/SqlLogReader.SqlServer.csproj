@@ -5,6 +5,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="SqlLogReader.IntegrationTests" />
     <ProjectReference Include="../SqlLogReader.Core/SqlLogReader.Core.csproj" />
     <PackageReference Include="Microsoft.Data.SqlClient" Version="6.1.8" />
   </ItemGroup>

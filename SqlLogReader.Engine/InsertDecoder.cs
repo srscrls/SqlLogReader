@@ -11,12 +11,16 @@ public static class InsertDecoder
         record.Operation == "LOP_INSERT_ROWS" ? RowDecoder.Decode(record) : record;
 }
 
-public static class RowDecoder
+public static partial class RowDecoder
 {
     private static readonly Encoding Unicode = new UnicodeEncoding(false, false, true);
 
     public static LogRecord Decode(LogRecord record)
     {
+        if (record.Operation == "LOP_MODIFY_ROW")
+            return SkipUpdate(record, record.Context is "LCX_HEAP" or "LCX_CLUSTERED"
+                ? "No matching earlier row image in this sample. Try increasing the row limit."
+                : "Not a heap or clustered data row.");
         if (record.Operation is not ("LOP_INSERT_ROWS" or "LOP_DELETE_ROWS")) return record;
         bool deleting = record.Operation == "LOP_DELETE_ROWS";
         LogRecord Skip(string reason) => record with { DecodeStatus = "Skipped", Details = reason };

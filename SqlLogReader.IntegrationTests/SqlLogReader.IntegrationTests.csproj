@@ -7,6 +7,7 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../SqlLogReader.Engine/SqlLogReader.Engine.csproj" />
     <ProjectReference Include="../SqlLogReader.SqlServer/SqlLogReader.SqlServer.csproj" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageReference Include="xunit" Version="2.9.3" />

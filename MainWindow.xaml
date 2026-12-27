@@ -6,7 +6,7 @@
     <DockPanel Margin="22">
         <StackPanel DockPanel.Dock="Top">
             <TextBlock Text="Transaction log" FontSize="25" FontWeight="SemiBold"/>
-            <TextBlock Text="Windows authentication  ·  Active log sample  ·  No guaranteed order" Margin="0,4,0,16"/>
+            <TextBlock Text="Windows authentication  ·  Latest active log records in ascending LSN order" Margin="0,4,0,16"/>
             <Grid>
                 <Grid.Style>
                     <Style TargetType="Grid">
@@ -50,7 +50,7 @@
         <TextBlock DockPanel.Dock="Bottom" Text="{Binding Status}" Margin="0,12,0,0" TextWrapping="Wrap"/>
         <StackPanel DockPanel.Dock="Bottom">
             <TextBlock Margin="0,10,0,5" FontWeight="SemiBold"
-                       Text="Preview only · current schema · commit status unknown · DELETE picks one arbitrary match"/>
+                       Text="Preview only · current schema · commit status unknown · UPDATE and DELETE pick one arbitrary match"/>
             <TabControl Height="155">
                 <TabItem Header="Decoded values">
                     <TextBox IsReadOnly="True" FontFamily="Consolas" Padding="6"

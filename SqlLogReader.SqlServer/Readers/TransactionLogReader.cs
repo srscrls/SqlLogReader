@@ -27,15 +27,26 @@ public sealed class TransactionLogReader : ITransactionLogReader
         };
         await using var connection = new SqlConnection(settings.ConnectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        return await ReadSampleAsync(connection, null, limit, insertsOnly, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static async Task<IReadOnlyList<LogRecord>> ReadSampleAsync(SqlConnection connection,
+        SqlTransaction? transaction, int limit, bool insertsOnly, CancellationToken cancellationToken)
+    {
         using var command = connection.CreateCommand();
-        // Avoid sorting the entire active log. This sample has no guaranteed order.
+        command.Transaction = transaction;
+        // Replay needs a contiguous LSN window. Read the newest records first.
         command.CommandText = """
             SELECT TOP (@limit) [Current LSN], [Transaction ID], [Operation],
                 [Context], [AllocUnitName], [Page ID], [Slot ID], [Log Record Length],
                 [AllocUnitId], CASE WHEN [Operation] IN ('LOP_INSERT_ROWS', 'LOP_DELETE_ROWS')
-                                    THEN [RowLog Contents 0] END
+                                    THEN [RowLog Contents 0] END,
+                [Offset in Row], [Modify Size],
+                CASE WHEN [Operation] = 'LOP_MODIFY_ROW' THEN [RowLog Contents 0] END,
+                CASE WHEN [Operation] = 'LOP_MODIFY_ROW' THEN [RowLog Contents 1] END
             FROM sys.fn_dblog(NULL, NULL)
-            WHERE @insertsOnly = 0 OR [Operation] = 'LOP_INSERT_ROWS';
+            WHERE @insertsOnly = 0 OR [Operation] = 'LOP_INSERT_ROWS'
+            ORDER BY [Current LSN] DESC;
             """;
         command.Parameters.Add("@limit", SqlDbType.Int).Value = limit;
         command.Parameters.Add("@insertsOnly", SqlDbType.Bit).Value = insertsOnly;
@@ -51,16 +62,21 @@ public sealed class TransactionLogReader : ITransactionLogReader
                 Value(4), Value(5), Value(6), Value(7))
             {
                 AllocationId = reader.IsDBNull(8) ? null : Convert.ToInt64(reader.GetValue(8)),
-                Image = reader.IsDBNull(9) ? null : (byte[])reader.GetValue(9)
+                Image = reader.IsDBNull(9) ? null : (byte[])reader.GetValue(9),
+                Modification = reader.IsDBNull(10) || reader.IsDBNull(11) || reader.IsDBNull(12) || reader.IsDBNull(13)
+                    ? null : new(Convert.ToInt32(reader.GetValue(10)), Convert.ToInt32(reader.GetValue(11)),
+                        (byte[])reader.GetValue(12), (byte[])reader.GetValue(13))
             });
         }
         await reader.CloseAsync().ConfigureAwait(false);
+        rows.Reverse();
         var ids = rows.Where(r => r.Image != null && r.AllocationId.HasValue)
             .Select(r => r.AllocationId!.Value).Distinct().ToArray();
         if (ids.Length == 0) return rows;
 
         // Only conventional in-row heaps and unique clustered indexes with a leading key.
         using var metadata = connection.CreateCommand();
+        metadata.Transaction = transaction;
         metadata.CommandText = """
             SELECT a.allocation_unit_id, c.column_id, c.name,
                    TYPE_NAME(c.system_type_id), c.max_length, c.is_nullable,
@@ -97,7 +113,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
                 schema.IsDBNull(3) ? "unknown" : schema.GetString(3), schema.GetInt16(4), schema.GetBoolean(5),
                 schema.IsDBNull(6) ? null : schema.GetInt32(6), schema.GetBoolean(7)));
         }
-        return rows.Select(r => r.Image != null && r.AllocationId is long id && layouts.TryGetValue(id, out var columns)
+        return rows.Select(r => (r.Image != null || r.Modification != null) && r.AllocationId is long id && layouts.TryGetValue(id, out var columns)
             ? r with { Columns = columns, QualifiedTable = tables.GetValueOrDefault(id) } : r).ToArray();
     }
 }

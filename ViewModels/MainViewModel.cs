@@ -32,11 +32,7 @@ public partial class MainViewModel(ITransactionLogReader reader) : ObservableObj
         {
             var result = await reader.ReadAsync(Server, Database, limit, TrustServerCertificate, token, InsertsOnly);
             token.ThrowIfCancellationRequested();
-            Rows = await Task.Run(() => result.Select(row =>
-            {
-                token.ThrowIfCancellationRequested();
-                return RowDecoder.Decode(row);
-            }).ToArray(), token);
+            Rows = await Task.Run(() => RowDecoder.DecodeSample(result, token), token);
             token.ThrowIfCancellationRequested();
             Status = $"{Rows.Count:N0} records · {LogSummary.CountTransactionIds(Rows):N0} transaction IDs · {Rows.Count(r => r.DecodeStatus == "Decoded")} decoded rows";
         }
