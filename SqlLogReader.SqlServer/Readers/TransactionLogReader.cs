@@ -67,6 +67,19 @@ public sealed class TransactionLogReader : ITransactionLogReader
                 string.Join(", ", Enumerable.Repeat("DEFAULT", 63)) + ")";
             command.Parameters.Add("@path", SqlDbType.NVarChar, -1).Value = backupPath;
         }
+        // Never infer an open transaction from a missing end record. Match the
+        // live BEGIN by both engine transaction ID and LSN (IDs can be reused).
+        string activeJoin = backupPath == null ? """
+            LEFT JOIN sys.dm_tran_database_transactions activeTx
+              ON activeTx.database_id = DB_ID()
+             AND activeTx.transaction_id = [Xact ID]
+             AND [Operation] = 'LOP_BEGIN_XACT'
+             AND activeTx.database_transaction_begin_lsn =
+                 CONVERT(bigint, TRY_CONVERT(binary(4), LEFT([Current LSN],8),2)) * 1000000000000000
+               + CONVERT(bigint, TRY_CONVERT(binary(4), SUBSTRING([Current LSN],10,8),2)) * 100000
+               + CONVERT(int, TRY_CONVERT(binary(2), RIGHT([Current LSN],4),2))
+            """ : "";
+        string openCase = backupPath == null ? "WHEN activeTx.transaction_id IS NOT NULL THEN 1" : "";
         command.CommandText = $"""
             WITH history AS (
             SELECT [Current LSN], [Transaction ID], [Operation],
@@ -80,8 +93,18 @@ public sealed class TransactionLogReader : ITransactionLogReader
                 MAX(CASE WHEN [Operation] = 'LOP_BEGIN_XACT' AND [Transaction ID] <> '0000:00000000'
                     THEN TRY_CONVERT(datetime2(3), [Begin Time], 121) END)
                     OVER (PARTITION BY [Transaction ID] ORDER BY [Current LSN] ROWS UNBOUNDED PRECEDING) AS Started,
-                ROW_NUMBER() OVER (PARTITION BY [Page ID] ORDER BY [Current LSN] DESC) AS PageSequence
+                ROW_NUMBER() OVER (PARTITION BY [Page ID] ORDER BY [Current LSN] DESC) AS PageSequence,
+                MAX(CASE WHEN [Operation] = 'LOP_BEGIN_XACT' AND [Transaction ID] <> '0000:00000000'
+                         AND [Transaction SID] IS NOT NULL THEN SUSER_SNAME([Transaction SID]) END)
+                    OVER (PARTITION BY [Transaction ID]) AS Username,
+                CASE MAX(CASE WHEN [Transaction ID] IS NULL OR [Transaction ID] = '0000:00000000' THEN 0
+                              WHEN [Operation] = 'LOP_ABORT_XACT' THEN 3
+                              WHEN [Operation] = 'LOP_COMMIT_XACT' THEN 2
+                              {openCase} ELSE 0 END) OVER (PARTITION BY [Transaction ID])
+                    WHEN 3 THEN N'Rolled back' WHEN 2 THEN N'Committed'
+                    WHEN 1 THEN N'Open' ELSE N'Unknown' END AS TransactionStatus
             FROM {source}
+            {activeJoin}
             ), names AS (
                 SELECT a.allocation_unit_id, SCHEMA_NAME(t.schema_id) + N'.' + t.name AS TableName
                 FROM sys.allocation_units a
@@ -94,6 +117,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
             WHERE (@operation = N'' OR [Operation] = @operation OR
                    (@operation = N'UPDATE' AND [Operation] IN ('LOP_MODIFY_ROW','LOP_MODIFY_COLUMNS')))
               AND (@tx = N'' OR LOWER([Transaction ID]) = LOWER(@tx))
+              AND (@status = N'' OR TransactionStatus = @status)
               AND (@table = N'' OR CHARINDEX(LOWER(@table), LOWER(n.TableName)) > 0
                    OR CHARINDEX(LOWER(@table), LOWER([AllocUnitName])) > 0)
               AND (@from IS NULL OR Started >= @from)
@@ -104,6 +128,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
         command.Parameters.Add("@operation", SqlDbType.NVarChar, -1).Value = insertsOnly ? "LOP_INSERT_ROWS" : filter.Operation;
         command.Parameters.Add("@table", SqlDbType.NVarChar, -1).Value = filter.Table;
         command.Parameters.Add("@tx", SqlDbType.NVarChar, -1).Value = filter.TransactionId;
+        command.Parameters.Add("@status", SqlDbType.NVarChar, -1).Value = filter.TransactionStatus;
         command.Parameters.Add("@from", SqlDbType.DateTime2).Value = (object?)filter.From ?? DBNull.Value;
         command.Parameters.Add("@until", SqlDbType.DateTime2).Value = (object?)filter.Until ?? DBNull.Value;
         // Finding the newest LSNs can require scanning the entire backup.
@@ -116,11 +141,13 @@ public sealed class TransactionLogReader : ITransactionLogReader
         {
             cancellationToken.ThrowIfCancellationRequested();
             rows.Add(new LogRecord(reader.GetString(0), Value(1), Value(2), Value(3),
-                string.IsNullOrWhiteSpace(Value(4)) ? Value(17) : Value(4), Value(5), Value(6), Value(7))
+                string.IsNullOrWhiteSpace(Value(4)) ? Value(19) : Value(4), Value(5), Value(6), Value(7))
             {
                 BeginTime = reader.IsDBNull(15) ? null : reader.GetDateTime(15),
                 PageSequence = reader.GetInt64(16),
-                TableName = Value(17),
+                Username = Value(17),
+                TransactionStatus = reader.GetString(18),
+                TableName = Value(19),
                 AllocationId = reader.IsDBNull(8) ? null : Convert.ToInt64(reader.GetValue(8)),
                 Image = reader.IsDBNull(9) ? null : (byte[])reader.GetValue(9),
                 Modification = !reader.IsDBNull(14) || reader.IsDBNull(10) || reader.IsDBNull(11) || reader.IsDBNull(12) || reader.IsDBNull(13)

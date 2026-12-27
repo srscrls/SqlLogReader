@@ -5,6 +5,8 @@ public sealed record LogRecord(string Lsn, string? TransactionId, string? Operat
 {
     public long? AllocationId { get; init; }
     public DateTime? BeginTime { get; init; }
+    public string TransactionStatus { get; init; } = "Unknown";
+    public string? Username { get; init; }
     public string? TableName { get; init; }
     // Newest first within the physical page, numbered before SQL filtering.
     public long? PageSequence { get; init; }

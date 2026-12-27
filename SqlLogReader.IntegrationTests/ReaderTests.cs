@@ -41,6 +41,10 @@ public class ReaderTests
         var insert = decoded.Last(r => r.Operation == "LOP_INSERT_ROWS" && r.RedoSql?.Contains("79283, N'Carlos'") == true);
         var transaction = decoded.Where(r => r.TransactionId == insert.TransactionId).ToArray();
         Assert.NotNull(insert.BeginTime);
+        Assert.False(string.IsNullOrWhiteSpace(insert.Username));
+        Assert.All(transaction, r => Assert.Equal("Rolled back", r.TransactionStatus));
+        Assert.All(transaction, r => Assert.Equal(insert.Username, r.Username));
+        Assert.DoesNotContain(sample, r => r.TransactionStatus == "Open");
         Assert.All(transaction, r => Assert.Equal(insert.BeginTime, r.BeginTime));
         var update = transaction.Single(r => r.RedoSql?.Contains("SET [Name] = N'Hari'") == true);
         Assert.Contains("SET [Name] = N'Carlos'", update.UndoSql);
@@ -61,7 +65,7 @@ public class ReaderTests
         var filtered = await reader.ReadAsync(settings.DataSource, settings.InitialCatalog, 2,
             settings.TrustServerCertificate, default, true, path,
             new LogFilter(Table: "dbo.LogReaderInsertDemo", TransactionId: insert.TransactionId!,
-                From: insert.BeginTime, Until: insert.BeginTime.Value.AddMilliseconds(1)));
+                From: insert.BeginTime, Until: insert.BeginTime.Value.AddMilliseconds(1), TransactionStatus: "Rolled back"));
         Assert.Equal(2, filtered.Count);
         Assert.All(filtered, r => Assert.Equal("LOP_INSERT_ROWS", r.Operation));
         Assert.All(filtered, r => Assert.Equal(insert.BeginTime, r.BeginTime));
@@ -77,6 +81,47 @@ public class ReaderTests
             TrustServerCertificate = Environment.GetEnvironmentVariable("SQLLOG_TRUST_CERT") == "1"
         };
         return new SqlConnection(settings.ConnectionString);
+    }
+
+    [SqlFact]
+    public async Task TracksLoginAndStatusAcrossLiveTransactionBoundaries()
+    {
+        await using var connection = TestConnection();
+        await connection.OpenAsync();
+        foreach (bool commit in new[] { true, false })
+        {
+            using var tx = connection.BeginTransaction();
+            using var command = connection.CreateCommand();
+            command.Transaction = tx;
+            var name = "StatusProbe" + Guid.NewGuid().ToString("N");
+            command.CommandText = $"""
+                CREATE TABLE dbo.[{name}] (Id int);
+                INSERT dbo.[{name}] VALUES (1);
+                SELECT SUSER_SNAME();
+                """;
+            var login = (string)(await command.ExecuteScalarAsync())!;
+            var open = Assert.Single(await TransactionLogReader.ReadSampleAsync(connection, tx, 1, false, default,
+                filter: new("LOP_INSERT_ROWS", name, TransactionStatus: "Open")));
+            Assert.Equal("Open", open.TransactionStatus);
+            Assert.Equal(login, open.Username);
+            Assert.NotNull(open.TransactionId);
+            if (commit)
+            {
+                command.CommandText = $"DROP TABLE dbo.[{name}]";
+                await command.ExecuteNonQueryAsync();
+                tx.Commit();
+            }
+            else tx.Rollback();
+
+            var status = commit ? "Committed" : "Rolled back";
+            var filter = new LogFilter(TransactionId: open.TransactionId, TransactionStatus: status);
+            var closed = await TransactionLogReader.ReadSampleAsync(connection, null, 1000, false, default, filter: filter);
+            Assert.Contains(closed, r => r.Lsn == open.Lsn);
+            Assert.All(closed, r => Assert.Equal(status, r.TransactionStatus));
+            Assert.All(closed, r => Assert.Equal(login, r.Username));
+            Assert.Empty(await TransactionLogReader.ReadSampleAsync(connection, null, 1, false, default,
+                filter: filter with { TransactionStatus = "Open" }));
+        }
     }
 
     [SqlFact]

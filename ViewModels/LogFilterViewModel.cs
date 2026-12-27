@@ -9,6 +9,8 @@ public partial class LogFilterViewModel : ObservableObject
     public string[] Operations { get; } = ["All", "UPDATE", "LOP_INSERT_ROWS", "LOP_DELETE_ROWS",
         "LOP_MODIFY_ROW", "LOP_MODIFY_COLUMNS", "LOP_BEGIN_XACT", "LOP_COMMIT_XACT", "LOP_ABORT_XACT"];
 
+    public string[] Statuses { get; } = ["All", "Committed", "Rolled back", "Open", "Unknown"];
+    [ObservableProperty] private string transactionStatus = "All";
     [ObservableProperty] private string operation = "All";
     [ObservableProperty] private string table = "";
     [ObservableProperty] private string transactionId = "";
@@ -21,13 +23,15 @@ public partial class LogFilterViewModel : ObservableObject
         var end = LogFilter.ParseTime(Until);
         if (start >= end) throw new FormatException("From must be earlier than Until.");
         var op = Operation.Trim().ToUpperInvariant();
-        return new(op == "ALL" ? "" : op, Table.Trim(), TransactionId.Trim(), start, end);
+        return new(op == "ALL" ? "" : op, Table.Trim(), TransactionId.Trim(), start, end,
+            TransactionStatus == "All" ? "" : TransactionStatus);
     }
 
     [RelayCommand]
     private void Clear()
     {
         Operation = "All";
+        TransactionStatus = "All";
         Table = TransactionId = From = Until = "";
     }
 }

@@ -5,6 +5,22 @@ namespace SqlLogReader.Tests;
 
 public class LogFilterTests
 {
+    [Theory]
+    [InlineData("Open")]
+    [InlineData("Committed")]
+    [InlineData("Rolled back")]
+    [InlineData("Unknown")]
+    public void GridCombinesTransactionStatusWithOtherCriteria(string status)
+    {
+        var row = new LogRecord("1", "ab", "LOP_INSERT_ROWS", null, null, null, null, null)
+            { TransactionStatus = status };
+        var filter = new LogFilter(TransactionId: "ab", TransactionStatus: status);
+        Assert.True(filter.Matches(row));
+        Assert.False(filter.Matches(row with { TransactionId = "cd" }));
+        Assert.False(filter.Matches(row with { TransactionStatus = status == "Open" ? "Committed" : "Open" }));
+        Assert.True(new LogFilter().Matches(row));
+    }
+
     [Fact]
     public void CombinesGridCriteriaAndUsesHalfOpenTimeRange()
     {

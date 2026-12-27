@@ -16,6 +16,11 @@
                                   ToolTip="Choose UPDATE for both modify operations, or type an exact log operation."/>
                     </StackPanel>
                     <StackPanel Margin="0,0,8,0">
+                        <TextBlock Text="Status"/>
+                        <ComboBox ItemsSource="{Binding Statuses}" SelectedItem="{Binding TransactionStatus}"
+                                  Padding="5" ToolTip="Open requires a live active transaction. Unknown means the outcome is unavailable."/>
+                    </StackPanel>
+                    <StackPanel Margin="0,0,8,0">
                         <TextBlock Text="Table contains"/>
                         <TextBox Padding="5" Text="{Binding Table, UpdateSourceTrigger=PropertyChanged}" ToolTip="Part of a table or allocation unit name"/>
                     </StackPanel>
@@ -116,7 +121,7 @@
         <TextBlock DockPanel.Dock="Bottom" Text="{Binding Status}" Margin="0,12,0,0" TextWrapping="Wrap"/>
         <StackPanel DockPanel.Dock="Bottom">
             <TextBlock Margin="0,10,0,5" FontWeight="SemiBold"
-                       Text="Preview only · current schema · commit status unknown · UPDATE and DELETE pick one arbitrary match"/>
+                       Text="Preview only · current schema · status at read time · UPDATE and DELETE pick one arbitrary match"/>
             <TabControl Height="155">
                 <TabItem Header="Decoded values">
                     <TextBox IsReadOnly="True" FontFamily="Consolas" Padding="6"
@@ -142,6 +147,8 @@
                 <DataGridTextColumn Header="Transaction start" Binding="{Binding BeginTime, StringFormat={}{0:yyyy-MM-dd HH:mm:ss.fff}}" Width="195"/>
                 <DataGridTextColumn Header="Current LSN" Binding="{Binding Lsn}" Width="190"/>
                 <DataGridTextColumn Header="Transaction ID" Binding="{Binding TransactionId}" Width="140"/>
+                <DataGridTextColumn Header="Transaction status" Binding="{Binding TransactionStatus}" Width="150"/>
+                <DataGridTextColumn Header="Username" Binding="{Binding Username}" Width="210"/>
                 <DataGridTextColumn Header="Operation" Binding="{Binding Operation}" Width="175"/>
                 <DataGridTextColumn Header="Decode" Binding="{Binding DecodeStatus}" Width="95"/>
                 <DataGridTextColumn Header="Context" Binding="{Binding Context}" Width="145"/>
