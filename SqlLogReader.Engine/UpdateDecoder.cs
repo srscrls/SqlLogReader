@@ -37,7 +37,7 @@ public static partial class RowDecoder
             if (row.AllocationId is not long id) continue;
             if (row.Operation == "LOP_INSERT_ROWS" && result[i].DecodeStatus == "Decoded")
                 slots[slot] = (id, row.Image!);
-            else if (row.Operation == "LOP_MODIFY_ROW" && found && prior.Allocation == id)
+            else if (row.IsUpdate && found && prior.Allocation == id)
             {
                 try
                 {
@@ -69,18 +69,34 @@ public static partial class RowDecoder
     private static LogRecord DecodeUpdate(LogRecord row, byte[] source, out byte[] target, bool reverse = false)
     {
         if (row.Context is not ("LCX_HEAP" or "LCX_CLUSTERED") ||
-            row.Modification is not { } patch || row.Columns is not { Count: > 0 } columns ||
+            !row.HasChanges || row.Columns is not { Count: > 0 } columns ||
             row.QualifiedTable is not { } table)
             throw new InvalidDataException("Missing modification data or unsupported row layout.");
 
-        int offset = patch.Offset;
-        var expected = reverse ? patch.NewBytes : patch.OldBytes;
-        var replacement = reverse ? patch.OldBytes : patch.NewBytes;
-        Require(offset >= 0 && patch.Size == patch.OldBytes.Length && offset <= source.Length - expected.Length &&
-            (!reverse || expected.Length > 0) && source.AsSpan(offset, expected.Length).SequenceEqual(expected),
-            reverse ? "Logged new bytes or bounds do not match the reconstructed row."
-                    : "Logged old bytes or modification bounds do not match the earlier row.");
-        target = [.. source.AsSpan(0, offset), .. replacement, .. source.AsSpan(offset + expected.Length)];
+        IReadOnlyList<RowModification> changes = row.Operation == "LOP_MODIFY_COLUMNS"
+            ? row.ColumnChanges! : [row.Modification!];
+        Require(!reverse || changes.Any(c => c.NewBytes.Length > 0),
+            "No logged new bytes to verify against the current row.");
+        using var output = new MemoryStream();
+        int cursor = 0;
+        foreach (var patch in changes)
+        {
+            int newOffset = patch.NewOffset ?? patch.Offset;
+            int offset = reverse ? newOffset : patch.Offset;
+            int destination = reverse ? patch.Offset : newOffset;
+            var expected = reverse ? patch.NewBytes : patch.OldBytes;
+            var replacement = reverse ? patch.OldBytes : patch.NewBytes;
+            Require(offset >= cursor && patch.Size == patch.OldBytes.Length && offset <= source.Length - expected.Length &&
+                source.AsSpan(offset, expected.Length).SequenceEqual(expected),
+                reverse ? "Logged new bytes or bounds do not match the reconstructed row."
+                        : "Logged old bytes or modification bounds do not match the earlier row.");
+            output.Write(source.AsSpan(cursor, offset - cursor));
+            Require(output.Length == destination, "Inconsistent modification offsets.");
+            output.Write(replacement);
+            cursor = offset + expected.Length;
+        }
+        output.Write(source.AsSpan(cursor));
+        target = output.ToArray();
         var (before, after) = reverse ? (target, source) : (source, target);
         var oldSql = new InsertSqlBuilder();
         var newSql = new InsertSqlBuilder();

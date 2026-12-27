@@ -6,6 +6,14 @@ public sealed record LogRecord(string Lsn, string? TransactionId, string? Operat
     public long? AllocationId { get; init; }
     public byte[]? Image { get; init; }
     public RowModification? Modification { get; init; }
+    public IReadOnlyList<RowModification>? ColumnChanges { get; init; }
+    public bool IsUpdate => Operation is "LOP_MODIFY_ROW" or "LOP_MODIFY_COLUMNS";
+    public bool HasChanges => Operation switch
+    {
+        "LOP_MODIFY_ROW" => Modification != null,
+        "LOP_MODIFY_COLUMNS" => ColumnChanges is { Count: > 0 },
+        _ => false
+    };
     public byte[]? CurrentImage { get; init; }
     public IReadOnlyList<ColumnLayout>? Columns { get; init; }
     public string? DecodeStatus { get; init; }
@@ -15,6 +23,6 @@ public sealed record LogRecord(string Lsn, string? TransactionId, string? Operat
     public string? Details { get; init; }
 }
 
-public sealed record RowModification(int Offset, int Size, byte[] OldBytes, byte[] NewBytes);
+public sealed record RowModification(int Offset, int Size, byte[] OldBytes, byte[] NewBytes, int? NewOffset = null);
 
 public sealed record ColumnLayout(int Ordinal, string Name, string Type, int Size, bool Nullable, int? CodePage = null, bool IsIdentity = false);

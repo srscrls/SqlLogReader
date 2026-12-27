@@ -17,7 +17,9 @@ public static partial class RowDecoder
 
     public static LogRecord Decode(LogRecord record)
     {
-        if (record.Operation == "LOP_MODIFY_ROW")
+        if (record.IsUpdate && !record.HasChanges)
+            return SkipUpdate(record, "Missing or unsupported modification data.");
+        if (record.IsUpdate)
             return SkipUpdate(record, record.Context is "LCX_HEAP" or "LCX_CLUSTERED"
                 ? "No usable INSERT or verified current row. Try increasing the row limit."
                 : "Not a heap or clustered data row.");

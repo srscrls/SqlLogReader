@@ -22,6 +22,33 @@ public class UpdateDecoderTests
     };
 
     [Fact]
+    public void RejectsEntireColumnUpdateWhenSecondRangeIsInvalid()
+    {
+        var insert = Insert with
+        {
+            Image = Convert.FromHexString("10000C000100000064000000020000"),
+            Columns = [new(1, "A", "int", 4, false), new(2, "B", "int", 4, false)]
+        };
+        foreach (var second in new RowModification[]
+        {
+            new(8, 1, [99], [110], 8), // Wrong original value
+            new(8, 1, [100], [110], 9), // Inconsistent destination
+            new(4, 1, [1], [2], 4) // Overlap
+        })
+        {
+            var update = insert with
+            {
+                Operation = "LOP_MODIFY_COLUMNS", Image = null,
+                ColumnChanges = [new(4, 1, [1], [2], 4), second]
+            };
+            var result = RowDecoder.DecodeSample([insert, update])[1];
+            Assert.Equal("Skipped", result.DecodeStatus);
+            Assert.Null(result.RedoSql);
+            Assert.Null(result.UndoSql);
+        }
+    }
+
+    [Fact]
     public void ReversesDemoNameChangeWithoutInsert()
     {
         var change = Update with

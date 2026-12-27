@@ -42,8 +42,9 @@ public sealed class TransactionLogReader : ITransactionLogReader
                 [AllocUnitId], CASE WHEN [Operation] IN ('LOP_INSERT_ROWS', 'LOP_DELETE_ROWS')
                                     THEN [RowLog Contents 0] END,
                 [Offset in Row], [Modify Size],
-                CASE WHEN [Operation] = 'LOP_MODIFY_ROW' THEN [RowLog Contents 0] END,
-                CASE WHEN [Operation] = 'LOP_MODIFY_ROW' THEN [RowLog Contents 1] END
+                CASE WHEN [Operation] IN ('LOP_MODIFY_ROW','LOP_MODIFY_COLUMNS') THEN [RowLog Contents 0] END,
+                CASE WHEN [Operation] IN ('LOP_MODIFY_ROW','LOP_MODIFY_COLUMNS') THEN [RowLog Contents 1] END,
+                CASE WHEN [Operation] = 'LOP_MODIFY_COLUMNS' THEN [Log Record] END
             FROM sys.fn_dblog(NULL, NULL)
             WHERE @insertsOnly = 0 OR [Operation] = 'LOP_INSERT_ROWS'
             ORDER BY [Current LSN] DESC;
@@ -63,14 +64,16 @@ public sealed class TransactionLogReader : ITransactionLogReader
             {
                 AllocationId = reader.IsDBNull(8) ? null : Convert.ToInt64(reader.GetValue(8)),
                 Image = reader.IsDBNull(9) ? null : (byte[])reader.GetValue(9),
-                Modification = reader.IsDBNull(10) || reader.IsDBNull(11) || reader.IsDBNull(12) || reader.IsDBNull(13)
+                Modification = !reader.IsDBNull(14) || reader.IsDBNull(10) || reader.IsDBNull(11) || reader.IsDBNull(12) || reader.IsDBNull(13)
                     ? null : new(Convert.ToInt32(reader.GetValue(10)), Convert.ToInt32(reader.GetValue(11)),
-                        (byte[])reader.GetValue(12), (byte[])reader.GetValue(13))
+                        (byte[])reader.GetValue(12), (byte[])reader.GetValue(13)),
+                ColumnChanges = reader.IsDBNull(14) || reader.IsDBNull(12) || reader.IsDBNull(13)
+                    ? null : ColumnChangeReader.Parse((byte[])reader[14], (byte[])reader[12], (byte[])reader[13])
             });
         }
         await reader.CloseAsync().ConfigureAwait(false);
         rows.Reverse();
-        var ids = rows.Where(r => (r.Image != null || r.Modification != null) && r.AllocationId.HasValue)
+        var ids = rows.Where(r => (r.Image != null || r.HasChanges) && r.AllocationId.HasValue)
             .Select(r => r.AllocationId!.Value).Distinct().ToArray();
         if (ids.Length == 0) return rows;
 
@@ -114,7 +117,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
                 schema.IsDBNull(6) ? null : schema.GetInt32(6), schema.GetBoolean(7)));
         }
         await schema.CloseAsync().ConfigureAwait(false);
-        var sample = rows.Select(r => (r.Image != null || r.Modification != null) && r.AllocationId is long id && layouts.TryGetValue(id, out var columns)
+        var sample = rows.Select(r => (r.Image != null || r.HasChanges) && r.AllocationId is long id && layouts.TryGetValue(id, out var columns)
             ? r with { Columns = columns, QualifiedTable = tables.GetValueOrDefault(id) } : r).ToArray();
         if (!insertsOnly)
             await CurrentRowReader.AttachAsync(connection, transaction, sample, cancellationToken).ConfigureAwait(false);

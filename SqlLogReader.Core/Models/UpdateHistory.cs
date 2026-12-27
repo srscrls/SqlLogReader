@@ -22,8 +22,8 @@ public static class UpdateHistory
             var key = (page, slot);
             if (closedSlots.Contains(key)) continue;
             runs.TryGetValue(key, out var run);
-            if (row.Operation != "LOP_MODIFY_ROW" || row.Context is not ("LCX_HEAP" or "LCX_CLUSTERED") ||
-                row.Modification == null || row.AllocationId == null ||
+            if (!row.HasChanges || row.Context is not ("LCX_HEAP" or "LCX_CLUSTERED") ||
+                row.AllocationId == null ||
                 (run != null && rows[run[0]].AllocationId != row.AllocationId))
             {
                 if (row.Operation == "LOP_INSERT_ROWS") runs.Remove(key);
