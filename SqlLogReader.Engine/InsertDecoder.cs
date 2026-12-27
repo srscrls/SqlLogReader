@@ -7,13 +7,21 @@ namespace SqlLogReader.Engine;
 
 public static class InsertDecoder
 {
+    public static LogRecord Decode(LogRecord record) =>
+        record.Operation == "LOP_INSERT_ROWS" ? RowDecoder.Decode(record) : record;
+}
+
+public static class RowDecoder
+{
     private static readonly Encoding Unicode = new UnicodeEncoding(false, false, true);
 
     public static LogRecord Decode(LogRecord record)
     {
-        if (record.Operation != "LOP_INSERT_ROWS") return record;
+        if (record.Operation is not ("LOP_INSERT_ROWS" or "LOP_DELETE_ROWS")) return record;
+        bool deleting = record.Operation == "LOP_DELETE_ROWS";
         LogRecord Skip(string reason) => record with { DecodeStatus = "Skipped", Details = reason };
-        if (record.Context is not ("LCX_HEAP" or "LCX_CLUSTERED"))
+        if (record.Context is not ("LCX_HEAP" or "LCX_CLUSTERED") &&
+            !(deleting && record.Context == "LCX_MARK_AS_GHOST"))
             return Skip("Not a heap or clustered data row.");
         if (record.Image is not { Length: > 0 } bytes) return Skip("Missing RowLog Contents 0.");
         if (record.Columns is not { Count: > 0 } columns)
@@ -22,11 +30,13 @@ public static class InsertDecoder
         {
             var sql = new InsertSqlBuilder();
             var details = Parse(bytes, columns, sql);
+            var insert = sql.Insert(record.QualifiedTable);
+            var delete = sql.Delete(record.QualifiedTable);
             return record with
             {
                 Details = details, DecodeStatus = "Decoded",
-                RedoSql = sql.Insert(record.QualifiedTable),
-                UndoSql = sql.Delete(record.QualifiedTable)
+                RedoSql = deleting ? delete : insert,
+                UndoSql = deleting ? insert : delete
             };
         }
         catch (InvalidDataException ex) { return Skip(ex.Message); }

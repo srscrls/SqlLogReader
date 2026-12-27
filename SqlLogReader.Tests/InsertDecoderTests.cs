@@ -6,6 +6,32 @@ namespace SqlLogReader.Tests;
 
 public class InsertDecoderTests
 {
+    [Theory]
+    [InlineData("LCX_CLUSTERED")]
+    [InlineData("LCX_HEAP")]
+    [InlineData("LCX_MARK_AS_GHOST")]
+    public void DeleteReversesTheRowPreview(string context)
+    {
+        // SQL Server 2025 clustered DELETE of (-2, N'AB').
+        var row = Insert("30000800FEFFFFFF0200000100130041004200") with
+        {
+            Operation = "LOP_DELETE_ROWS", Context = context, QualifiedTable = "[dbo].[Sample]"
+        };
+        var result = RowDecoder.Decode(row);
+        Assert.Equal("DELETE TOP (1) FROM [dbo].[Sample]\nWHERE [Id] = -2\n  AND [Name] = N'AB';", result.RedoSql);
+        Assert.Equal("INSERT INTO [dbo].[Sample] ([Id], [Name])\nVALUES (-2, N'AB');", result.UndoSql);
+    }
+
+    [Fact]
+    public void IncompleteDeleteHasNoPreview()
+    {
+        var row = Insert("30000800") with { Operation = "LOP_DELETE_ROWS", QualifiedTable = "[dbo].[Sample]" };
+        var result = RowDecoder.Decode(row);
+        Assert.Equal("Skipped", result.DecodeStatus);
+        Assert.Null(result.RedoSql);
+        Assert.Null(result.UndoSql);
+    }
+
     private static LogRecord Insert(string hex) =>
         new("lsn", "tx", "LOP_INSERT_ROWS", "LCX_HEAP", "dbo.Sample", null, null, null)
         {

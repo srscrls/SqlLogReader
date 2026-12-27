@@ -57,12 +57,12 @@
                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
                              Text="{Binding SelectedItem.Details, ElementName=Records, Mode=OneWay}"/>
                 </TabItem>
-                <TabItem Header="Redo · INSERT">
+                <TabItem Header="Redo SQL">
                     <TextBox IsReadOnly="True" FontFamily="Consolas" Padding="6"
                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
                              Text="{Binding SelectedItem.RedoSql, ElementName=Records, Mode=OneWay}"/>
                 </TabItem>
-                <TabItem Header="Undo · DELETE">
+                <TabItem Header="Undo SQL">
                     <TextBox IsReadOnly="True" FontFamily="Consolas" Padding="6"
                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
                              Text="{Binding SelectedItem.UndoSql, ElementName=Records, Mode=OneWay}"/>

@@ -32,7 +32,8 @@ public sealed class TransactionLogReader : ITransactionLogReader
         command.CommandText = """
             SELECT TOP (@limit) [Current LSN], [Transaction ID], [Operation],
                 [Context], [AllocUnitName], [Page ID], [Slot ID], [Log Record Length],
-                [AllocUnitId], CASE WHEN [Operation] = 'LOP_INSERT_ROWS' THEN [RowLog Contents 0] END
+                [AllocUnitId], CASE WHEN [Operation] IN ('LOP_INSERT_ROWS', 'LOP_DELETE_ROWS')
+                                    THEN [RowLog Contents 0] END
             FROM sys.fn_dblog(NULL, NULL)
             WHERE @insertsOnly = 0 OR [Operation] = 'LOP_INSERT_ROWS';
             """;

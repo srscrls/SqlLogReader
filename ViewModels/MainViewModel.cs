@@ -35,10 +35,10 @@ public partial class MainViewModel(ITransactionLogReader reader) : ObservableObj
             Rows = await Task.Run(() => result.Select(row =>
             {
                 token.ThrowIfCancellationRequested();
-                return InsertDecoder.Decode(row);
+                return RowDecoder.Decode(row);
             }).ToArray(), token);
             token.ThrowIfCancellationRequested();
-            Status = $"{Rows.Count:N0} records · {LogSummary.CountTransactionIds(Rows):N0} transaction IDs · {Rows.Count(r => r.DecodeStatus == "Decoded")} decoded inserts";
+            Status = $"{Rows.Count:N0} records · {LogSummary.CountTransactionIds(Rows):N0} transaction IDs · {Rows.Count(r => r.DecodeStatus == "Decoded")} decoded rows";
         }
         catch (Exception) when (token.IsCancellationRequested)
         {
