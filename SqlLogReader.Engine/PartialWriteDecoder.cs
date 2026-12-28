@@ -14,7 +14,7 @@ public static partial class RowDecoder
         foreach (var record in transaction)
         {
             if (ReferenceEquals(record, row)) break;
-            if (record.Context == "LCX_TEXT_MIX")
+            if (record.Context == "LCX_TEXT_MIX" && (record.IsUpdate || record.Operation is "LOP_INSERT_ROWS" or "LOP_DELETE_ROWS"))
                 patches.Add(record);
             else if ((record.Context is "LCX_CLUSTERED" or "LCX_HEAP" or "LCX_INDEX_LEAF" or "LCX_MARK_AS_GHOST")
                 && (record.IsUpdate || record.Operation is "LOP_INSERT_ROWS" or "LOP_DELETE_ROWS"))
@@ -33,17 +33,21 @@ public static partial class RowDecoder
         write = row;
         earlier = image;
         delete = null;
-        if (row is not { Operation: "LOP_MODIFY_ROW", Context: "LCX_CLUSTERED" or "LCX_HEAP",
-                QualifiedTable: { } table, Columns: { } columns,
-                Modification: { Size: 1 or 2 } version } ||
-            !columns.Any(c => c.PrimaryKeyOrdinal > 0) ||
+        if (!row.HasChanges || row is not { Context: "LCX_CLUSTERED" or "LCX_HEAP",
+                QualifiedTable: not null, Columns: { } columns } ||
+            !columns.Any(c => c.PrimaryKeyOrdinal > 0)) return false;
+
+        var fragments = Patches(row, transaction);
+        if (fragments.Count == 0) return false;
+        if (row.Operation == "LOP_MODIFY_COLUMNS" || row.Modification?.Size > 2)
+            return TryResize(row, fragments, image, out write, out earlier, out delete);
+
+        if (row.Modification is not { Size: 1 or 2 } version ||
             version.OldBytes.Length != version.Size || version.NewBytes.Length != version.Size ||
             version.Offset < 0 || version.Offset > image.Length - version.Size ||
             !image.AsSpan(version.Offset, version.Size).SequenceEqual(version.NewBytes) ||
             version.NewBytes[^1] != version.OldBytes[^1] + 1) return false;
 
-        var fragments = Patches(row, transaction);
-        if (fragments.Count == 0) return false;
         var ranges = new Dictionary<(string Page, string Slot), (int Start, int End)>();
         int totalLength = 0;
         var sql = new InsertSqlBuilder();
@@ -92,8 +96,19 @@ public static partial class RowDecoder
         if (oldData.Length >= totalLength) return false;
         byte[] oldBytes = oldData.ToArray(), newBytes = newData.ToArray();
         if (oldBytes.AsSpan().SequenceEqual(newBytes)) return false;
+        earlier = image.ToArray();
+        version.OldBytes.CopyTo(earlier, version.Offset);
+        return BuildWrite(row, sql, target, offset, oldBytes, newBytes, out write, out delete);
+    }
+
+    private static bool BuildWrite(LogRecord row, InsertSqlBuilder sql, ColumnLayout target, int offset,
+        byte[] oldBytes, byte[] newBytes, out LogRecord write, out string? delete)
+    {
+        write = row;
+        delete = null;
+        string table = row.QualifiedTable!;
         int unit = target.Type == "nvarchar" ? 2 : 1;
-        if (offset % unit != 0 || oldBytes.Length % unit != 0) return false;
+        if (offset % unit != 0 || oldBytes.Length % unit != 0 || newBytes.Length % unit != 0) return false;
         string before = target.Decode(oldBytes);
         string after = target.Decode(newBytes);
         if (target.Text())
@@ -107,16 +122,15 @@ public static partial class RowDecoder
         string Display(string value) => target.Text() ? JsonSerializer.Serialize(value) : value;
         offset /= unit;
         int length = oldBytes.Length / unit;
-        earlier = image.ToArray();
-        version.OldBytes.CopyTo(earlier, version.Offset);
+        int replacementLength = newBytes.Length / unit;
         delete = sql.Delete(table);
         write = row with
         {
             DecodeStatus = "Partial",
-            Details = $"Changed range only. {target.Name} offset {offset}, length {length}. Full value unavailable.",
+            Details = $"Changed range only. {target.Name} offset {offset}, length {length} to {replacementLength}. Full value unavailable.",
             Values = [new(target.Name, target.Type, Display(before), Display(after))],
             CommandSql = sql.Write(table, target.Name, target.Literal(after, newBytes), offset, length),
-            UndoSql = sql.Write(table, target.Name, target.Literal(before, oldBytes), offset, length)
+            UndoSql = sql.Write(table, target.Name, target.Literal(before, oldBytes), offset, replacementLength)
         };
         return true;
     }

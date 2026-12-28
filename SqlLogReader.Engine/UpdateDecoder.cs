@@ -109,6 +109,25 @@ public static partial class RowDecoder
             row.QualifiedTable is not { } table)
             throw new InvalidDataException("Missing modification data or unsupported row layout.");
 
+        target = ApplyChanges(row, source, reverse);
+        var (before, after) = reverse ? (target, source) : (source, target);
+        var oldSql = new InsertSqlBuilder();
+        var newSql = new InsertSqlBuilder();
+        var oldValues = Parse(before, columns, oldSql, out var previous, row, history, true);
+        history?.ApplyReplacements();
+        var newValues = Parse(after, columns, newSql, out var current, row, history, false);
+        return row with
+        {
+            DecodeStatus = "Decoded", Details = (deleted ? "Reconstructed from later DELETE\n" :
+                reverse ? "Reconstructed from current row\n" : "") +
+                $"Before\n{oldValues}\nAfter\n{newValues}",
+            Values = Compare(columns, previous, current),
+            CommandSql = oldSql.Update(table, newSql), UndoSql = newSql.Update(table, oldSql)
+        };
+    }
+
+    private static byte[] ApplyChanges(LogRecord row, byte[] source, bool reverse)
+    {
         IReadOnlyList<RowModification> changes = row.Operation == "LOP_MODIFY_COLUMNS"
             ? row.ColumnChanges! : [row.Modification!];
         Require(!reverse || changes.Any(c => c.NewBytes.Length > 0),
@@ -132,20 +151,6 @@ public static partial class RowDecoder
             cursor = offset + expected.Length;
         }
         output.Write(source.AsSpan(cursor));
-        target = output.ToArray();
-        var (before, after) = reverse ? (target, source) : (source, target);
-        var oldSql = new InsertSqlBuilder();
-        var newSql = new InsertSqlBuilder();
-        var oldValues = Parse(before, columns, oldSql, out var previous, row, history, true);
-        history?.ApplyReplacements();
-        var newValues = Parse(after, columns, newSql, out var current, row, history, false);
-        return row with
-        {
-            DecodeStatus = "Decoded", Details = (deleted ? "Reconstructed from later DELETE\n" :
-                reverse ? "Reconstructed from current row\n" : "") +
-                $"Before\n{oldValues}\nAfter\n{newValues}",
-            Values = Compare(columns, previous, current),
-            CommandSql = oldSql.Update(table, newSql), UndoSql = newSql.Update(table, oldSql)
-        };
+        return output.ToArray();
     }
 }
