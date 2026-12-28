@@ -14,6 +14,8 @@ public sealed record LogRecord(string Lsn, string? TransactionId, string? Operat
     public string? ObjectSchema { get; init; }
     public int? DatabaseCodePage { get; init; }
     public bool IsCompensation { get; init; }
+    // Cumulative TEXT_MIX modifications in this transaction before filtering.
+    public long? LobSequence { get; init; }
     public long? ChangeSequence { get; init; }
     // Newest first within the physical page, numbered before SQL filtering.
     public long? PageSequence { get; init; }

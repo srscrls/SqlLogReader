@@ -8,6 +8,61 @@ public class TextLobHistoryTests
 {
     [Theory]
     [InlineData("valid")]
+    [InlineData("missing prefix")]
+    [InlineData("gap")]
+    [InlineData("overlap")]
+    [InlineData("wrong slot")]
+    [InlineData("reordered")]
+    public void CombineOnlyContiguousPatchesAcrossSlots(string scenario)
+    {
+        var deleted = new LogRecord("5", "delete", "LOP_DELETE_ROWS", "LCX_MARK_AS_GHOST", null, "p", "0", null)
+        {
+            TableName = "dbo.T", IndexId = 1, AllocationId = 1, QualifiedTable = "[dbo].[T]",
+            Image = Convert.FromHexString("300008000100000002000001003380040000CB02000000CB630000" +
+                "040000009902000001000000080000009902000001000100"),
+            Columns = [new(1, "Id", "int", 4, false, PrimaryKeyOrdinal: 1), new(2, "V", "varbinary", -1, false)]
+        };
+        var update = deleted with
+        {
+            Lsn = "4", TransactionId = "update", Operation = "LOP_MODIFY_ROW", Context = "LCX_CLUSTERED",
+            Image = null, Modification = new(18, 2, [255, 1], [203, 2]), LobSequence = 3
+        };
+        var first = update with
+        {
+            Lsn = "1", Context = "LCX_TEXT_MIX", PageId = "0001:00000299", AllocationId = 2,
+            Modification = new(16, 2, [1, 2], [5, 6]), LobSequence = 1
+        };
+        var second = first with
+        {
+            Lsn = "2", SlotId = scenario == "wrong slot" ? "2" : "1",
+            Modification = new(14, 1, [3], [7]), LobSequence = 2
+        };
+        var last = second with
+        {
+            Lsn = "3", LobSequence = 3,
+            Modification = new(scenario switch { "gap" => 16, "overlap" => 14, _ => 15 }, 1, [4], [8])
+        };
+        LogRecord[] rows = scenario switch
+        {
+            "missing prefix" => [second, last, update, deleted],
+            "reordered" => [first, last, second, update, deleted],
+            _ => [first, second, last, update, deleted]
+        };
+        var change = RowDecoder.DecodeSample(rows)[^2];
+        if (scenario == "valid")
+        {
+            Assert.Contains(".WRITE(0x05060708, 2, 4)", change.CommandSql);
+            Assert.Contains(".WRITE(0x01020304, 2, 4)", change.UndoSql);
+        }
+        else
+        {
+            Assert.Null(change.CommandSql);
+            Assert.Null(change.UndoSql);
+        }
+    }
+
+    [Theory]
+    [InlineData("valid")]
     [InlineData("binary")]
     [InlineData("binary resize")]
     [InlineData("binary version only")]

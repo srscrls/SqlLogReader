@@ -98,7 +98,9 @@ public sealed class TransactionLogReader : ITransactionLogReader
                     AND [Context] IN ('LCX_HEAP','LCX_CLUSTERED','LCX_INDEX_LEAF','LCX_MARK_AS_GHOST') THEN 1 END)
                     OVER (PARTITION BY [Transaction ID] ORDER BY [Current LSN] ROWS UNBOUNDED PRECEDING) AS ChangeSequence,
                 CASE WHEN [Context]='LCX_TEXT_MIX' AND [Log Record Length] IN (8116,16156,16184) AND [Operation]='LOP_MODIFY_ROW'
-                    THEN [Log Record] END AS PhysicalPrefix
+                    THEN [Log Record] END AS PhysicalPrefix,
+                COUNT_BIG(CASE WHEN [Context] = 'LCX_TEXT_MIX' AND [Operation] = 'LOP_MODIFY_ROW' THEN 1 END)
+                    OVER (PARTITION BY [Transaction ID] ORDER BY [Current LSN] ROWS UNBOUNDED PRECEDING) AS LobSequence
             FROM {source}
             ), names AS (
                 SELECT a.allocation_unit_id, SCHEMA_NAME(t.schema_id) + N'.' + t.name AS TableName,
@@ -152,7 +154,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
         {
             cancellationToken.ThrowIfCancellationRequested();
             rows.Add(new LogRecord(reader.GetString(0), Value(1), Value(2), Value(3),
-                string.IsNullOrWhiteSpace(Value(4)) ? Value(22) ?? Value(25) : Value(4), Value(5), Value(6), Value(7))
+                string.IsNullOrWhiteSpace(Value(4)) ? Value(23) ?? Value(26) : Value(4), Value(5), Value(6), Value(7))
             {
                 BeginTime = reader.IsDBNull(15) ? null : reader.GetDateTime(15),
                 PageSequence = reader.GetInt64(16),
@@ -160,12 +162,13 @@ public sealed class TransactionLogReader : ITransactionLogReader
                 TransactionStatus = reader.GetString(18),
                 IsCompensation = !reader.IsDBNull(19) && reader.GetInt32(19) == 1,
                 ChangeSequence = reader.GetInt64(20),
-                TableName = Value(22),
-                IndexId = reader.IsDBNull(23) ? null : reader.GetInt32(23),
-                IndexName = Value(24),
-                Catalog = Value(25),
-                DatabaseCodePage = reader.IsDBNull(26) ? null : reader.GetInt32(26),
-                ObjectSchema = Value(27),
+                LobSequence = reader.GetInt64(22),
+                TableName = Value(23),
+                IndexId = reader.IsDBNull(24) ? null : reader.GetInt32(24),
+                IndexName = Value(25),
+                Catalog = Value(26),
+                DatabaseCodePage = reader.IsDBNull(27) ? null : reader.GetInt32(27),
+                ObjectSchema = Value(28),
                 AllocationId = reader.IsDBNull(8) ? null : Convert.ToInt64(reader.GetValue(8)),
                 Image = reader.IsDBNull(9) ? null : (byte[])reader.GetValue(9),
                 Modification = !reader.IsDBNull(14) || reader.IsDBNull(10) || reader.IsDBNull(11) || reader.IsDBNull(12) || reader.IsDBNull(13)

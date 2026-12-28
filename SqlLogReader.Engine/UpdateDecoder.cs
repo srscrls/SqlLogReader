@@ -76,7 +76,9 @@ public static partial class RowDecoder
                 var lob = history;
                 if (prior.PendingDelete != null && row.TransactionId != null && !row.IsCompensation)
                 {
-                    if (i > 0 && TryPartialWrite(row, rows[i - 1], prior.Image, out var write, out var earlier, out var delete))
+                    transactions ??= rows.ToLookup(r => r.TransactionId);
+                    var transaction = transactions[row.TransactionId];
+                    if (TryPartialWrite(row, transaction, prior.Image, out var write, out var earlier, out var delete))
                     {
                         result[i] = write;
                         int deleted = prior.PendingDelete.Value;
@@ -88,8 +90,7 @@ public static partial class RowDecoder
                         slots[slot] = (id, earlier, true, deleted);
                         continue;
                     }
-                    transactions ??= rows.ToLookup(r => r.TransactionId);
-                    lob = TextLobHistory.FromUpdate(row, transactions[row.TransactionId]);
+                    lob = TextLobHistory.FromUpdate(row, transaction);
                 }
                 result[i] = DecodeUpdate(row, prior.Image, out var next, reverse, prior.Deleted, lob);
                 if (prior.PendingDelete is int index && result[index].DecodeStatus != "Partial")
