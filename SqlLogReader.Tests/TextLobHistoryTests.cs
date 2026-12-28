@@ -8,6 +8,10 @@ public class TextLobHistoryTests
 {
     [Theory]
     [InlineData("valid")]
+    [InlineData("binary")]
+    [InlineData("binary resize")]
+    [InlineData("binary version only")]
+    [InlineData("binary wrong offset")]
     [InlineData("other page")]
     [InlineData("no key")]
     [InlineData("wrong transaction")]
@@ -20,22 +24,36 @@ public class TextLobHistoryTests
             TableName = "dbo.T", IndexId = 1, AllocationId = 1, QualifiedTable = "[dbo].[T]",
             Image = Convert.FromHexString("300008000100000002000001002780040000CB02000000CB630000040000009902000001000000"),
             Columns = [new(1, "Id", "int", 4, false, PrimaryKeyOrdinal: scenario == "no key" ? 0 : 1),
-                new(2, "V", "varchar", -1, false, 1252)]
+                new(2, "V", scenario.StartsWith("binary") ? "varbinary" : "varchar", -1, false, 1252)]
         };
         var update = deleted with
         {
             Lsn = "2", TransactionId = "update", Operation = "LOP_MODIFY_ROW", Context = "LCX_CLUSTERED",
-            Image = null, Modification = new(18, 2, [255, 1], scenario == "wrong version" ? [201, 2] : [203, 2])
+            Image = null, Modification = scenario switch
+            {
+                "binary version only" => new(19, 1, [1], [2]),
+                "binary wrong offset" => new(18, 1, [202], [203]),
+                _ => new(18, 2, [255, 1], scenario == "wrong version" ? [201, 2] : [203, 2])
+            }
         };
         var fragment = update with
         {
             Lsn = "1", TransactionId = scenario == "wrong transaction" ? "other" : "update",
             Context = "LCX_TEXT_MIX", PageId = scenario == "other page" ? "0001:00000298" : "0001:00000299",
-            AllocationId = 2, Modification = new(scenario == "out of bounds" ? 17 : 15, 2, [65, 66], [67, 68])
+            AllocationId = 2, Modification = scenario.StartsWith("binary")
+                ? new(15, 2, [0, 255], scenario == "binary resize" ? [128] : [128, 39])
+                : new(scenario == "out of bounds" ? 17 : 15, 2, [65, 66], [67, 68])
         };
         var result = RowDecoder.DecodeSample([fragment, update, deleted]);
         Assert.Null(result[2].UndoSql);
-        if (scenario == "valid")
+        if (scenario is "binary" or "binary version only")
+        {
+            Assert.Equal("Partial", result[1].DecodeStatus);
+            Assert.Contains("[V].WRITE(0x8027, 1, 2)", result[1].CommandSql);
+            Assert.Contains("[V].WRITE(0x00FF, 1, 2)", result[1].UndoSql);
+            Assert.Equal(new DecodedValue("V", "varbinary", "0x00FF", "0x8027"), Assert.Single(result[1].Values));
+        }
+        else if (scenario == "valid")
         {
             Assert.Contains("[V].WRITE(N'CD', 1, 2)", result[1].CommandSql);
             Assert.Contains("[V].WRITE(N'AB', 1, 2)", result[1].UndoSql);
