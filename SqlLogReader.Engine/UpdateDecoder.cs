@@ -25,6 +25,7 @@ public static partial class RowDecoder
         var history = reverse ? null : new TextLobHistory();
         var pages = new Dictionary<string, Dictionary<string, (long Allocation, byte[] Image, bool Deleted, int? PendingDelete)>>();
         ILookup<string?, LogRecord>? transactions = null;
+        var treeHistory = new Dictionary<int, TreeHistory>();
         var sequences = new Dictionary<string, long>();
         var current = reverse ? UpdateHistory.MissingInserts(rows).Select(run => run[0]).ToHashSet() : null;
         string baseline = reverse ? "LOP_DELETE_ROWS" : "LOP_INSERT_ROWS";
@@ -78,10 +79,11 @@ public static partial class RowDecoder
                 {
                     transactions ??= rows.ToLookup(r => r.TransactionId);
                     var transaction = transactions[row.TransactionId];
-                    if (TryPartialWrite(row, transaction, prior.Image, out var write, out var earlier, out var delete))
+                    int deleted = prior.PendingDelete.Value;
+                    if (!treeHistory.TryGetValue(deleted, out var trees)) treeHistory[deleted] = trees = new();
+                    if (TryPartialWrite(row, transaction, prior.Image, trees, out var write, out var earlier, out var delete))
                     {
                         result[i] = write;
-                        int deleted = prior.PendingDelete.Value;
                         result[deleted] = rows[deleted] with
                         {
                             CommandSql = delete, UndoSql = null, DecodeStatus = "Partial",

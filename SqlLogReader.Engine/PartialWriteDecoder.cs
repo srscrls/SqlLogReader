@@ -14,7 +14,7 @@ public static partial class RowDecoder
         foreach (var record in transaction)
         {
             if (ReferenceEquals(record, row)) break;
-            if (record.Context == "LCX_TEXT_MIX" && (record.IsUpdate || record.Operation is "LOP_INSERT_ROWS" or "LOP_DELETE_ROWS"))
+            if ((record.Context is "LCX_TEXT_MIX" or "LCX_TEXT_TREE") && (record.IsUpdate || record.Operation is "LOP_INSERT_ROWS" or "LOP_DELETE_ROWS"))
                 patches.Add(record);
             else if ((record.Context is "LCX_CLUSTERED" or "LCX_HEAP" or "LCX_INDEX_LEAF" or "LCX_MARK_AS_GHOST")
                 && (record.IsUpdate || record.Operation is "LOP_INSERT_ROWS" or "LOP_DELETE_ROWS"))
@@ -27,7 +27,7 @@ public static partial class RowDecoder
         return patches;
     }
 
-    private static bool TryPartialWrite(LogRecord row, IEnumerable<LogRecord> transaction, byte[] image,
+    private static bool TryPartialWrite(LogRecord row, IEnumerable<LogRecord> transaction, byte[] image, TreeHistory trees,
         out LogRecord write, out byte[] earlier, out string? delete)
     {
         write = row;
@@ -40,7 +40,7 @@ public static partial class RowDecoder
         var fragments = Patches(row, transaction);
         if (fragments.Count == 0) return false;
         if (row.Operation == "LOP_MODIFY_COLUMNS" || row.Modification?.Size > 2)
-            return TryResize(row, fragments, image, out write, out earlier, out delete);
+            return TryMappedWrite(row, fragments, image, trees, out write, out earlier, out delete);
 
         if (row.Modification is not { Size: 1 or 2 } version ||
             version.OldBytes.Length != version.Size || version.NewBytes.Length != version.Size ||
@@ -50,6 +50,7 @@ public static partial class RowDecoder
 
         var ranges = new Dictionary<(string Page, string Slot), (int Start, int End)>();
         int totalLength = 0;
+        bool tree = false;
         var sql = new InsertSqlBuilder();
         ColumnLayout? target = null;
         Parse(image, columns, sql, out _, row, null, true, (column, start, end) =>
@@ -58,6 +59,8 @@ public static partial class RowDecoder
             // writes may log only the incremented version byte at +4.
             if (start + 5 - version.Size != version.Offset) return;
             target = column;
+            tree = image[start + 2] != 0;
+            if (tree) return;
             int previous = 0;
             for (int pos = start + 12; pos < end; pos += 12)
             {
@@ -71,6 +74,8 @@ public static partial class RowDecoder
             totalLength = previous;
         });
         if (target == null) return false;
+        if (tree) return TryMappedWrite(row, fragments, image, trees, out write, out earlier, out delete);
+        if (fragments.Any(r => r.Context != "LCX_TEXT_MIX")) return false;
         int offset = -1;
         using var oldData = new MemoryStream();
         using var newData = new MemoryStream();

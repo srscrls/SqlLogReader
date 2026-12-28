@@ -109,7 +109,7 @@ public static partial class RowDecoder
                 if (external && inspectRoot != null)
                 {
                     Require(!missing && col.PrimaryKeyOrdinal == 0 && bytes.Length >= 24 &&
-                        (bytes.Length - 12) % 12 == 0 && Word(start) == 4 && bytes[2] == 0,
+                        (bytes.Length - 12) % 12 == 0 && Word(start) == 4 && bytes[2] <= 2,
                         "Unsupported MAX root.");
                     inspectRoot(col, start, end);
                     start = end;

@@ -99,7 +99,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
                     OVER (PARTITION BY [Transaction ID] ORDER BY [Current LSN] ROWS UNBOUNDED PRECEDING) AS ChangeSequence,
                 CASE WHEN [Context]='LCX_TEXT_MIX' AND [Log Record Length] IN (8116,16156,16184) AND [Operation]='LOP_MODIFY_ROW'
                     THEN [Log Record] END AS PhysicalPrefix,
-                COUNT_BIG(CASE WHEN [Context] = 'LCX_TEXT_MIX' AND [Operation] IN
+                COUNT_BIG(CASE WHEN [Context] IN ('LCX_TEXT_MIX','LCX_TEXT_TREE') AND [Operation] IN
                     ('LOP_INSERT_ROWS','LOP_DELETE_ROWS','LOP_MODIFY_ROW','LOP_MODIFY_COLUMNS') THEN 1 END)
                     OVER (PARTITION BY [Transaction ID] ORDER BY [Current LSN] ROWS UNBOUNDED PRECEDING) AS LobSequence
             FROM {source}

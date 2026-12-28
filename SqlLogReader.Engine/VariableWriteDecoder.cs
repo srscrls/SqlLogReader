@@ -24,7 +24,7 @@ public static partial class RowDecoder
         return parts;
     }
 
-    private static bool TryResize(LogRecord row, List<LogRecord> patches, byte[] image,
+    private static bool TryMappedWrite(LogRecord row, List<LogRecord> patches, byte[] image, TreeHistory trees,
         out LogRecord write, out byte[] earlier, out string? delete)
     {
         write = row;
@@ -47,10 +47,26 @@ public static partial class RowDecoder
         int blob = BitConverter.ToInt32(oldRoot, 8);
         if (blob != BitConverter.ToInt32(newRoot, 8) ||
             BitConverter.ToUInt32(newRoot, 4) != BitConverter.ToUInt32(oldRoot, 4) + 1L ||
-            ReadParts(oldRoot) is not { } oldParts || ReadParts(newRoot) is not { } newParts) return false;
+            oldRoot[2] != newRoot[2]) return false;
+
+        int baseOffset = 0;
+        List<LobPart> oldParts, newParts;
+        bool tree = oldRoot[2] > 0;
+        if (tree)
+        {
+            (oldParts, newParts, baseOffset) = trees.Resolve(row, oldRoot, newRoot, patches);
+            patches = patches.Where(r => r.Context == "LCX_TEXT_MIX").ToList();
+        }
+        else
+        {
+            if (patches.Any(r => r.Context != "LCX_TEXT_MIX") ||
+                ReadParts(oldRoot) is not { } leftParts || ReadParts(newRoot) is not { } rightParts) return false;
+            oldParts = leftParts;
+            newParts = rightParts;
+        }
 
         int oldSize = oldParts.Sum(p => p.Length), newSize = newParts.Sum(p => p.Length);
-        if (oldSize == newSize) return false;
+        if (!tree && oldSize == newSize) return false;
 
         // Negative tokens stand for unknown original bytes. Preserve their positions
         // through page splits and shifts. A logged removal reveals the original byte.
@@ -97,7 +113,7 @@ public static partial class RowDecoder
         }
         // Preserve the full-value path (including DELETE undo) when the log
         // supplies every original byte.
-        if (slots.Count != 0 || original.All(b => b >= 0)) return false;
+        if (slots.Count != 0 || !tree && original.All(b => b >= 0)) return false;
 
         // Trim only matching units. A moved tail can be logged as a deletion
         // on one page and an insertion on another, outside the user edit.
@@ -111,7 +127,7 @@ public static partial class RowDecoder
         var newRange = final.GetRange(startAt, newSize - suffix - startAt);
         if (oldRange.Any(b => b < 0) || newRange.Any(b => b < 0)) return false;
         earlier = oldImage;
-        return BuildWrite(row, sql, column, startAt, Array.ConvertAll(oldRange, b => (byte)b),
+        return BuildWrite(row, sql, column, baseOffset + startAt, Array.ConvertAll(oldRange, b => (byte)b),
             newRange.Select(b => (byte)b).ToArray(), out write, out delete);
     }
 
