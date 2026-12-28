@@ -1,5 +1,5 @@
 using SqlLogReader.Core.Models;
-using SqlLogReader.SqlServer.Readers;
+using SqlLogReader.Storage;
 using Xunit;
 
 namespace SqlLogReader.IntegrationTests;

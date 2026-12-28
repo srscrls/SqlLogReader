@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
 using SqlLogReader.Core.Models;
 
-namespace SqlLogReader.SqlServer.Readers;
+namespace SqlLogReader.Storage;
 
 // SQL Server 2025 TEXT_MIX inserts and full-size replacements. SQL Server
 // returns only the first 8000 bytes of each 8040-byte field.
@@ -54,7 +54,7 @@ internal sealed class LogMedia
     }
 
     public int Size(string lsn) => candidates[lsn].Size;
-    public string Prefix(string lsn) => Convert.ToBase64String(candidates[lsn].Header, 0, 128);
+    public byte[] Prefix(string lsn) => candidates[lsn].Header[..128];
 
     public IEnumerable<string> Lsns => candidates.Keys;
 
@@ -75,9 +75,6 @@ internal sealed class LogMedia
         }
     }
 
-    // On SQL Server 2025 the end of a log block stores the original first
-    // byte of each 512-byte sector in reverse order. The slot array grows
-    // backwards from the used length. Match both parts of the block LSN.
     private void ScanBlocks(ReadOnlySpan<byte> bytes, ILookup<(uint, uint), string> indexByBlock)
     {
         while (bytes.Length >= RecordSize)
@@ -87,26 +84,13 @@ internal sealed class LogMedia
             var block = bytes[index..];
             bytes = block[1..];
             if (block[1] != 0) continue;
-            int size = BitConverter.ToUInt16(block[6..]);
-            int used = BitConverter.ToUInt16(block[4..]);
-            int slots = BitConverter.ToUInt16(block[2..]);
-            if (size > block.Length || size % 512 != 0 || used > size - size / 512 ||
-                used < 72 + slots * 2 + RecordSize) continue;
             var sequence = BitConverter.ToUInt32(block[12..]);
             var offset = BitConverter.ToUInt32(block[16..]);
             if (!indexByBlock.Contains((sequence, offset))) continue;
-            var restored = block[..size].ToArray();
-            for (int pos = 512; pos < size; pos += 512)
-                restored[pos] = block[size - 1 - pos / 512];
+            var restored = LogBlock.Restore(block, sequence, offset);
+            if (restored == null) continue;
             foreach (var lsn in indexByBlock[(sequence, offset)])
-            {
-                int slot = Convert.ToInt32(lsn.Split(':')[2], 16);
-                if (slot < 1 || slot > slots) continue;
-                int start = BitConverter.ToUInt16(restored, used - slot * 2);
-                int length = Size(lsn);
-                if (start >= 72 && start + length <= used - slots * 2)
-                    AcceptRestored(lsn, restored.AsSpan(start, length));
-            }
+                AcceptRestored(lsn, restored.Record(LogAddress.Parse(lsn).Slot, Size(lsn)));
         }
     }
 
@@ -136,8 +120,8 @@ internal sealed class LogMedia
         var window = new byte[2 * 65536];
         var index = candidates.Keys.ToLookup(lsn =>
         {
-            var parts = lsn.Split(':');
-            return (Convert.ToUInt32(parts[0], 16), Convert.ToUInt32(parts[1], 16));
+            var address = LogAddress.Parse(lsn);
+            return (address.Sequence, address.Block);
         });
         int carry = 0;
         void Consume(int size)

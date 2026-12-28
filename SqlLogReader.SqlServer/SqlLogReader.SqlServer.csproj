@@ -5,7 +5,8 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <EmbeddedResource Include="Readers/Snapshot.ps1" />
+    <ProjectReference Include="../SqlLogReader.Storage/SqlLogReader.Storage.csproj" />
+    <ProjectReference Include="../SqlLogReader.VssHost/SqlLogReader.VssHost.csproj" />
     <InternalsVisibleTo Include="SqlLogReader.IntegrationTests" />
     <ProjectReference Include="../SqlLogReader.Core/SqlLogReader.Core.csproj" />
     <PackageReference Include="Microsoft.Data.SqlClient" Version="6.1.8" />

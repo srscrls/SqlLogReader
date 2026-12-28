@@ -1,4 +1,5 @@
 using Microsoft.Data.SqlClient;
+using SqlLogReader.Storage;
 using SqlLogReader.Core.Interfaces;
 using SqlLogReader.Core.Models;
 using System.Data;
