@@ -21,17 +21,32 @@ public partial class CommandDetailsWindow : Window
         };
     }
 
+    private Button? focusedSql;
+
     private void ToggleSql(object sender, RoutedEventArgs e)
     {
-        bool restore = ValuesPanel.Visibility == Visibility.Collapsed;
-        bool command = sender == CommandExpand;
-        CommandPanel.Visibility = restore || command ? Visibility.Visible : Visibility.Collapsed;
-        UndoPanel.Visibility = restore || !command ? Visibility.Visible : Visibility.Collapsed;
-        ValuesPanel.Visibility = restore ? Visibility.Visible : Visibility.Collapsed;
-        CommandRow.Height = new GridLength(restore || command ? 6 : 0, GridUnitType.Star);
-        UndoRow.Height = new GridLength(restore || !command ? 5 : 0, GridUnitType.Star);
-        CommandExpand.Content = UndoExpand.Content = restore ? "Expand" : "Restore";
-        Layout.MinHeight = restore ? 436 : 0;
+        focusedSql = focusedSql == null ? (Button)sender : null;
+        RefreshLayout();
+    }
+
+    private void SectionChanged(object sender, RoutedEventArgs e)
+    {
+        if (!IsInitialized) return;
+        if (!UndoPanel.IsExpanded && focusedSql == UndoExpand) focusedSql = null;
+        RefreshLayout();
+    }
+
+    private void RefreshLayout()
+    {
+        bool normal = focusedSql == null;
+        CommandPanel.Visibility = focusedSql == UndoExpand ? Visibility.Collapsed : Visibility.Visible;
+        UndoPanel.Visibility = focusedSql == CommandExpand ? Visibility.Collapsed : Visibility.Visible;
+        ValuesPanel.Visibility = normal ? Visibility.Visible : Visibility.Collapsed;
+        CommandRow.Height = new GridLength(focusedSql == UndoExpand ? 0 : 6, GridUnitType.Star);
+        UndoRow.Height = UndoPanel.IsExpanded && focusedSql != CommandExpand
+            ? new GridLength(5, GridUnitType.Star) : GridLength.Auto;
+        CommandExpand.Content = UndoExpand.Content = normal ? "Expand" : "Restore";
+        Layout.MinHeight = normal ? 215 + (UndoPanel.IsExpanded ? 100 : 0) + (ValuesPanel.IsExpanded ? 147 : 0) : 0;
         Sections.ScrollToTop();
     }
 
