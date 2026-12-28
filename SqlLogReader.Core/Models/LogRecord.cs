@@ -46,4 +46,4 @@ public sealed record DecodedValue(string Name, string Type, string? Before, stri
 public sealed record RowModification(int Offset, int Size, byte[] OldBytes, byte[] NewBytes, int? NewOffset = null);
 
 public sealed record ColumnLayout(int Ordinal, string Name, string Type, int Size, bool Nullable,
-    int? CodePage = null, bool IsIdentity = false, int PrimaryKeyOrdinal = 0);
+    int? CodePage = null, bool IsIdentity = false, int PrimaryKeyOrdinal = 0, int Precision = 0, int Scale = 0);

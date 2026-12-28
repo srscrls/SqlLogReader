@@ -52,16 +52,6 @@ public static partial class RowDecoder
         catch (DecoderFallbackException) { return Skip("Invalid text for the column encoding."); }
     }
 
-    private static Encoding VarcharEncoding(ColumnLayout column)
-    {
-        if (column.CodePage == 65001) return new UTF8Encoding(false, true);
-        if (column.CodePage is int page && page > 0 &&
-            CodePagesEncodingProvider.Instance.GetEncoding(page,
-                EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback) is Encoding encoding)
-            return encoding;
-        throw new InvalidDataException($"Missing or unsupported code page for {column.Name}.");
-    }
-
     private static void Require(bool valid, string message)
     {
         if (!valid) throw new InvalidDataException(message);
@@ -95,7 +85,7 @@ public static partial class RowDecoder
         }
         int start = offsets + stored * 2;
         Require(start <= data.Length, "Truncated variable offset array.");
-        int position = 4, variable = 0;
+        int position = 4, variable = 0, bits = 0, bitPosition = 0;
         var output = new StringBuilder();
         for (int i = 0; i < columns.Count; i++)
         {
@@ -104,15 +94,15 @@ public static partial class RowDecoder
             bool missing = (data[bitmap + i / 8] & (1 << (i % 8))) != 0;
             Require(!missing || col.Nullable, "Unexpected NULL in a required column.");
             string value = "NULL";
-            if (col.Type is "nvarchar" or "varchar" or "varbinary")
+            if (col.Variable())
             {
-                bool maxText = col.Size == -1 && col.Type is "varchar" or "nvarchar";
+                bool maxValue = col.Size == -1;
                 // Trailing zero-byte values can omit offsets. The bitmap distinguishes NULL from empty.
                 int end = variable < stored ? Word(offsets + 2 * variable) : start;
                 variable++;
                 bool external = (end & 0x8000) != 0;
                 end &= 0x7fff;
-                Require(end >= start && end <= data.Length && (maxText || (!external && col.Size > 0 && end - start <= col.Size)),
+                Require(end >= start && end <= data.Length && (maxValue || (!external && col.Size > 0 && end - start <= col.Size)),
                     "Invalid variable offset or off-row value.");
                 Require(!missing || end == start, "Unexpected data for NULL column.");
                 ReadOnlySpan<byte> bytes = data.AsSpan(start, end - start);
@@ -131,12 +121,7 @@ public static partial class RowDecoder
                     bytes = history.Resolve(row, bytes, historical);
                 }
                 if (!missing)
-                    value = col.Type switch
-                    {
-                        "nvarchar" => Unicode.GetString(bytes),
-                        "varchar" => VarcharEncoding(col).GetString(bytes),
-                        _ => "0x" + Convert.ToHexString(bytes)
-                    };
+                    value = col.Decode(bytes);
                 sql.Add(col, missing ? null : value, bytes);
                 if (!missing && col.Type is ("nvarchar" or "varchar"))
                     value = JsonSerializer.Serialize(value);
@@ -144,25 +129,21 @@ public static partial class RowDecoder
             }
             else
             {
-                int size = col.Type switch
+                int size = col.Width();
+                Require(size > 0, $"Unsupported type {col.Type} ({col.Name}).");
+                int offset = position, bit = 0;
+                if (col.Type == "bit")
                 {
-                    "tinyint" => 1, "smallint" => 2, "int" => 4, "bigint" => 8,
-                    "uniqueidentifier" => 16,
-                    _ => throw new InvalidDataException($"Unsupported type {col.Type} ({col.Name}).")
-                };
-                Require(size == col.Size && position + size <= fixedEnd, "Fixed column layout mismatch.");
-                var span = data.AsSpan(position, size);
-                if (!missing)
-                    value = size switch
-                    {
-                        1 => span[0].ToString(System.Globalization.CultureInfo.InvariantCulture),
-                        2 => BinaryPrimitives.ReadInt16LittleEndian(span).ToString(System.Globalization.CultureInfo.InvariantCulture),
-                        4 => BinaryPrimitives.ReadInt32LittleEndian(span).ToString(System.Globalization.CultureInfo.InvariantCulture),
-                        8 => BinaryPrimitives.ReadInt64LittleEndian(span).ToString(System.Globalization.CultureInfo.InvariantCulture),
-                        _ => new Guid(span).ToString()
-                    };
+                    bit = bits++ % 8;
+                    if (bit == 0) bitPosition = position++;
+                    offset = bitPosition;
+                }
+                else position += size;
+                Require(size == col.Size && position <= fixedEnd, "Fixed column layout mismatch.");
+                var span = data.AsSpan(offset, size);
+                if (!missing) value = col.Decode(span, bit);
                 sql.Add(col, missing ? null : value, span);
-                position += size;
+                if (!missing && col.Text()) value = JsonSerializer.Serialize(value);
             }
             values[i] = value;
             output.AppendLine($"{col.Name} ({col.Type}) = {value}");

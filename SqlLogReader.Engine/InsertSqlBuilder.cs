@@ -12,6 +12,12 @@ internal sealed class InsertSqlBuilder
 
     public void Add(ColumnLayout column, string? value, ReadOnlySpan<byte> bytes)
     {
+        if (column.Generated())
+        {
+            if (column.PrimaryKeyOrdinal > 0)
+                throw new InvalidDataException("Cannot reconstruct a key containing a generated rowversion.");
+            return;
+        }
         string name = "[" + column.Name.Replace("]", "]]") + "]";
         names.Add(name);
         identities.Add(column.IsIdentity);
@@ -23,17 +29,7 @@ internal sealed class InsertSqlBuilder
             return;
         }
 
-        string literal = value;
-        if (column.Type is "nvarchar" or "varchar")
-        {
-            string text = value;
-            literal = "N'" + text.Replace("'", "''") + "'";
-            // Avoid embedded line breaks, batch separators and NUL in copied scripts.
-            if (text.Any(char.IsControl) || text.Contains("$("))
-                literal = "0x" + Convert.ToHexString(bytes);
-        }
-        else if (column.Type == "uniqueidentifier")
-            literal = "'" + value + "'";
+        string literal = column.Literal(value, bytes);
         values.Add(literal);
 
         predicates.Add($"{name} = {literal}");
@@ -53,7 +49,7 @@ internal sealed class InsertSqlBuilder
     }
 
     private string Limit => key.Count == 0 ? " TOP (1)" : "";
-    private string Match => string.Join("\n  AND ", key.Count == 0 ? predicates : key.Values.Select(i => predicates[i]));
+    private string Match => predicates.Count == 0 ? throw new InvalidDataException("No stable predicate.") : string.Join("\n  AND ", key.Count == 0 ? predicates : key.Values.Select(i => predicates[i]));
 
     public string Write(string table, string column, string text, int offset, int length)
     {

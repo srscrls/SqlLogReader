@@ -49,10 +49,10 @@ public static partial class RowDecoder
                 previous = limit;
             }
         });
-        if (target == null) return false;
+        if (target == null || target.Type == "varbinary") return false;
         int unit = target.Type == "nvarchar" ? 2 : 1;
         if (offset % unit != 0 || patch.Size % unit != 0) return false;
-        var encoding = unit == 2 ? Unicode : VarcharEncoding(target);
+        var encoding = unit == 2 ? Unicode : ColumnCodec.Ansi(target);
         string before = encoding.GetString(patch.OldBytes);
         string after = encoding.GetString(patch.NewBytes);
         if (before.Any(char.IsControl) || after.Any(char.IsControl) ||

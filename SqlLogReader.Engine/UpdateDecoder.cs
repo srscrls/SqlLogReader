@@ -58,7 +58,7 @@ public static partial class RowDecoder
             bool needsLob = reverse && row.Operation == "LOP_DELETE_ROWS" && !row.IsCompensation &&
                 row.Context is "LCX_HEAP" or "LCX_MARK_AS_GHOST" or "LCX_CLUSTERED" &&
                 row.Image != null && result[i].DecodeStatus != "Decoded" &&
-                row.Columns?.Any(c => c.Size == -1 && c.Type is "varchar" or "nvarchar") == true;
+                row.Columns?.Any(c => c.Size == -1 && c.Variable()) == true;
             if (row.Operation == baseline && (result[i].DecodeStatus == "Decoded" || needsLob))
             {
                 slots[slot] = (id, row.Image!, reverse, needsLob ? i : null);

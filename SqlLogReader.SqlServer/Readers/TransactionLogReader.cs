@@ -209,7 +209,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
                    TYPE_NAME(c.system_type_id), c.max_length, c.is_nullable,
                    CONVERT(int, COLLATIONPROPERTY(c.collation_name, 'CodePage')), c.is_identity,
                    QUOTENAME(DB_NAME()) + N'.' + QUOTENAME(SCHEMA_NAME(t.schema_id)) + N'.' + QUOTENAME(t.name),
-                   CONVERT(int, COALESCE(k.key_ordinal, 0))
+                   CONVERT(int, COALESCE(k.key_ordinal, 0)), c.precision, c.scale
             FROM sys.allocation_units a
             JOIN sys.partitions p ON p.hobt_id = a.container_id
             JOIN sys.tables t ON t.object_id = p.object_id
@@ -242,7 +242,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
             }
             columns.Add(new(schema.GetInt32(1), schema.GetString(2),
                 schema.IsDBNull(3) ? "unknown" : schema.GetString(3), schema.GetInt16(4), schema.GetBoolean(5),
-                schema.IsDBNull(6) ? null : schema.GetInt32(6), schema.GetBoolean(7), schema.GetInt32(9)));
+                schema.IsDBNull(6) ? null : schema.GetInt32(6), schema.GetBoolean(7), schema.GetInt32(9), schema.GetByte(10), schema.GetByte(11)));
         }
         await schema.CloseAsync().ConfigureAwait(false);
         var sample = rows.Select(r => (r.Image != null || r.HasChanges) && r.AllocationId is long id && layouts.TryGetValue(id, out var columns)

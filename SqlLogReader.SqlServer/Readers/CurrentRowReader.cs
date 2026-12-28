@@ -17,8 +17,7 @@ internal static class CurrentRowReader
         {
             var first = rows[group.First()];
             var columns = first.Columns!;
-            if (columns.Any(c => c.Size <= 0 || c.Type is not ("int" or "smallint" or "tinyint" or
-                "bigint" or "uniqueidentifier" or "varchar" or "nvarchar" or "varbinary"))) continue;
+            if (columns.Any(c => c.Size <= 0 || (!c.Variable() && c.Width() != c.Size))) continue;
 
             var locations = new Dictionary<string, int>();
             foreach (int i in group)
@@ -96,20 +95,30 @@ internal static class CurrentRowReader
         writer.Write(0);
         var nulls = new byte[(columns.Count + 7) / 8];
         var variable = new List<byte[]>();
+        int bits = 0, bitPosition = 0;
         for (int i = 0; i < columns.Count; i++)
         {
             var col = columns[i];
             bool missing = reader.IsDBNull(i + 1);
             if (missing) nulls[i / 8] |= (byte)(1 << (i % 8));
             byte[] bytes = missing ? [] : (byte[])reader[i + 1];
-            if (col.Type is "varchar" or "nvarchar" or "varbinary")
+            if (col.Variable())
                 variable.Add(bytes);
             else
             {
                 // NULL fixed fields can contain unknown residual bytes.
-                if (missing || bytes.Length != col.Size) return null;
-                if (col.Type != "uniqueidentifier") Array.Reverse(bytes);
-                writer.Write(bytes);
+                if (missing || col.Physical(bytes) is not { } physical) return null;
+                if (col.Type == "bit")
+                {
+                    int bit = bits++ % 8;
+                    if (bit == 0)
+                    {
+                        bitPosition = (int)stream.Position;
+                        writer.Write((byte)0);
+                    }
+                    stream.GetBuffer()[bitPosition] |= (byte)(physical[0] << bit);
+                }
+                else writer.Write(physical);
             }
         }
         int fixedEnd = (int)stream.Position;
