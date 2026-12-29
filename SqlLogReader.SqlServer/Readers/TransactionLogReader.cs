@@ -169,7 +169,9 @@ public sealed class TransactionLogReader : ITransactionLogReader
                 SELECT a.allocation_unit_id, OBJECT_NAME(p.object_id) AS Catalog
                 FROM sys.partitions p JOIN sys.allocation_units a
                     ON a.container_id = CASE WHEN a.type = 2 THEN p.partition_id ELSE p.hobt_id END
-                WHERE p.index_id = 1 AND p.object_id IN (OBJECT_ID('sys.sysobjvalues'), OBJECT_ID('sys.sysschobjs'))
+                WHERE p.index_id = 1 AND p.object_id IN (OBJECT_ID('sys.sysobjvalues'), OBJECT_ID('sys.sysschobjs'),
+                    OBJECT_ID('sys.syscolpars'), OBJECT_ID('sys.sysrowsets'), OBJECT_ID('sys.sysallocunits'),
+                    OBJECT_ID('sys.sysrscols'), OBJECT_ID('sys.sysidxstats'), OBJECT_ID('sys.sysiscols'))
             ) cat ON cat.allocation_unit_id = h.AllocUnitId
             WHERE (@operation = N'' OR [Operation] = @operation OR (@operation = 'DDL' AND cat.Catalog IS NOT NULL) OR
                    (@operation = N'UPDATE' AND [Operation] IN ('LOP_MODIFY_ROW','LOP_MODIFY_COLUMNS')))
@@ -215,6 +217,8 @@ public sealed class TransactionLogReader : ITransactionLogReader
                 IndexId = reader.IsDBNull(24) ? null : reader.GetInt32(24),
                 IndexName = Value(25),
                 Catalog = Value(26),
+                FilteredHistory = insertsOnly || filter.Operation != "" || filter.Table != "" || filter.TransactionId != "" ||
+                    filter.Username != "" || filter.TransactionStatus != "" || filter.From != null || filter.Until != null,
                 DatabaseCodePage = reader.IsDBNull(27) ? null : reader.GetInt32(27),
                 ObjectSchema = Value(28),
                 AllocationId = reader.IsDBNull(8) ? null : Convert.ToInt64(reader.GetValue(8)),

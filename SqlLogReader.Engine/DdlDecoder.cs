@@ -25,12 +25,13 @@ public static class DdlDecoder
 
     public static DdlOperation[] Decode(IEnumerable<LogRecord> records)
     {
+        var history = HistoricalTables.Resolve(records as IReadOnlyList<LogRecord> ?? records.ToArray());
         var trees = new ModuleFragments();
         var objects = new List<ObjectRow>();
         var modules = new List<Module>();
         var fragments = new Dictionary<(string?, string?, string?), RowModification>();
         var roots = new Dictionary<(int, string), string>();
-        foreach (var r in records)
+        foreach (var r in history.Rows)
         {
             if (r.IsCompensation || r.TransactionId is null or "0000:00000000") continue;
             trees.Observe(r);
@@ -77,6 +78,16 @@ public static class DdlDecoder
         foreach (var table in objects.Where(o => o.Kind == "TABLE"))
         {
             bool create = table.Row.Operation == "LOP_INSERT_ROWS";
+            if (history.Tables.TryGetValue(table.Row.Lsn, out var schema))
+            {
+                string drop = $"DROP TABLE {table.Name};";
+                var restore = create ? null : schema.Restore(history.Rows);
+                result.Add(new(table.Row, create ? "CREATE" : "DROP", table.Kind, table.Name,
+                    create ? schema.Sql : drop, create ? drop : restore ?? schema.Sql,
+                    create ? "Schema recovered" : restore == null ? "Schema only (row history incomplete)" :
+                    $"Schema and {schema.Count} {(schema.Count == 1 ? "row" : "rows")}"));
+                continue;
+            }
             result.Add(new(table.Row, create ? "CREATE" : "DROP", table.Kind, table.Name,
                 !create && table.Row.ObjectSchema != null ? $"DROP TABLE {table.Name};" : null,
                 null, "Object metadata only"));

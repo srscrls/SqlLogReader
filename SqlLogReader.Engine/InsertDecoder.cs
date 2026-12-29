@@ -62,7 +62,7 @@ public static partial class RowDecoder
     private static DecodedValue[] Compare(IReadOnlyList<ColumnLayout> columns, string[]? before, string[]? after) =>
         columns.Select((c, i) => new DecodedValue(c.Name, c.Type, before?[i], after?[i])).ToArray();
 
-    private static string Parse(byte[] data, IReadOnlyList<ColumnLayout> columns, InsertSqlBuilder sql, out string[] values,
+    internal static string Parse(byte[] data, IReadOnlyList<ColumnLayout> columns, InsertSqlBuilder sql, out string[] values,
         LogRecord row, TextLobHistory? history, bool historical, Action<ColumnLayout, int, int>? inspectRoot = null)
     {
         values = new string[columns.Count];

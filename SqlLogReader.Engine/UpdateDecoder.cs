@@ -14,6 +14,7 @@ public static partial class RowDecoder
     // history spans transactions, but must never carry over between reads.
     public static LogRecord[] DecodeSample(IReadOnlyList<LogRecord> rows, CancellationToken token = default)
     {
+        rows = HistoricalTables.Resolve(rows).Rows;
         var result = new LogRecord[rows.Count];
         ReplayImages(rows, result, false, token);
         ReplayImages(rows, result, true, token);
@@ -138,7 +139,7 @@ public static partial class RowDecoder
         };
     }
 
-    private static byte[] ApplyChanges(LogRecord row, byte[] source, bool reverse)
+    internal static byte[] ApplyChanges(LogRecord row, byte[] source, bool reverse)
     {
         IReadOnlyList<RowModification> changes = row.Operation == "LOP_MODIFY_COLUMNS"
             ? row.ColumnChanges! : [row.Modification!];

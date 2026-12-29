@@ -10,6 +10,7 @@ public sealed record LogRecord(string Lsn, string? TransactionId, string? Operat
     public string? TableName { get; init; }
     public int? IndexId { get; init; }
     public string? IndexName { get; init; }
+    public bool FilteredHistory { get; init; }
     public string? Catalog { get; init; }
     public string? ObjectSchema { get; init; }
     public int? DatabaseCodePage { get; init; }

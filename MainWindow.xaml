@@ -248,7 +248,7 @@
                     </DataGrid.Columns>
                 </DataGrid>
             </TabItem>
-            <TabItem Header="{Binding DdlHeader}" ToolTip="Detected procedure changes and table creation or deletion. Select DDL in SQL filters to read more catalog records.">
+            <TabItem Header="{Binding DdlHeader}" ToolTip="For dropped table data, read without SQL filters and include CREATE through DROP. Use grid filters afterwards. DDL-only reads exclude row data.">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="2*" MinHeight="80"/>
