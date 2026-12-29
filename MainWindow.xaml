@@ -123,9 +123,10 @@
                     <TextBox Padding="6" Text="{Binding RowLimit, UpdateSourceTrigger=PropertyChanged}"/>
                 </StackPanel>
                 <DockPanel Grid.Row="1" Grid.ColumnSpan="4" Margin="0,8,0,0" Visibility="{Binding UseBackup, Converter={StaticResource VisibleIf}}">
-                    <TextBlock VerticalAlignment="Center" Margin="0,0,10,0" Text="Backup path on SQL Server"/>
+                    <TextBlock VerticalAlignment="Center" Margin="0,0,10,0" Text="Backup paths on SQL Server"/>
                     <Button DockPanel.Dock="Right" Content="Browse…" Click="BrowseBackup" Padding="12,5" Margin="8,0,0,0"/>
-                    <TextBox Padding="6" Text="{Binding BackupPath, UpdateSourceTrigger=PropertyChanged}"/>
+                    <TextBox Padding="6" AcceptsReturn="True" MaxLines="3" VerticalScrollBarVisibility="Auto"
+                             ToolTip="One .trn path per line. Select consecutive backups in any order." Text="{Binding BackupPath, UpdateSourceTrigger=PropertyChanged}"/>
                 </DockPanel>
             </Grid>
             <DockPanel Margin="0,8">

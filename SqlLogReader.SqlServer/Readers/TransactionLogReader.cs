@@ -10,7 +10,8 @@ public sealed class TransactionLogReader : ITransactionLogReader
 {
     public async Task<IReadOnlyList<LogRecord>> ReadAsync(string server, string database,
         int limit, bool trustServerCertificate, CancellationToken cancellationToken, bool insertsOnly = false,
-        string? backupPath = null, LogFilter? filter = null, bool useVss = false, bool useBackupPages = false)
+        string? backupPath = null, LogFilter? filter = null, bool useVss = false, bool useBackupPages = false,
+        IReadOnlyList<string>? backupPaths = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(server);
         ArgumentException.ThrowIfNullOrWhiteSpace(database);
@@ -29,12 +30,32 @@ public sealed class TransactionLogReader : ITransactionLogReader
         };
         await using var connection = new SqlConnection(settings.ConnectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-        if (backupPath != null)
-            await ValidateBackupAsync(connection, backupPath, useBackupPages, cancellationToken).ConfigureAwait(false);
-        return await ReadSampleAsync(connection, null, limit, insertsOnly, cancellationToken, backupPath, filter, useVss, useBackupPages).ConfigureAwait(false);
+        if (backupPath != null && backupPaths != null)
+            throw new ArgumentException("Specify one backup source.");
+        string[] paths = backupPaths?.ToArray() ?? (backupPath == null ? [] : [backupPath]);
+        if (backupPaths != null && paths.Length == 0)
+            throw new ArgumentException("Select at least one log backup.");
+        var headers = new List<BackupRange>();
+        foreach (string path in paths)
+            headers.Add(await ValidateBackupAsync(connection, path, useBackupPages, cancellationToken).ConfigureAwait(false));
+        var chain = headers.OrderBy(h => h.First).ToArray();
+        for (int i = 1; i < chain.Length; i++)
+        {
+            var previous = chain[i - 1];
+            var next = chain[i];
+            if (previous.Fork != next.Fork || previous.StartFork != previous.Fork || next.StartFork != next.Fork)
+                throw new InvalidDataException("Select consecutive backups on one recovery fork.");
+            if (previous.Last != next.First)
+                throw new InvalidDataException((previous.Last < next.First ? "Missing log backup" : "Overlapping or duplicate backups") +
+                    $" between {previous.Path} and {next.Path}.");
+        }
+        return await ReadSampleAsync(connection, null, limit, insertsOnly, cancellationToken,
+            chain.Select(h => h.Path).ToArray(), filter, useVss, useBackupPages).ConfigureAwait(false);
     }
 
-    private static async Task ValidateBackupAsync(SqlConnection connection, string path, bool useBackupPages, CancellationToken token)
+    private sealed record BackupRange(string Path, decimal First, decimal Last, Guid StartFork, Guid Fork);
+
+    private static async Task<BackupRange> ValidateBackupAsync(SqlConnection connection, string path, bool useBackupPages, CancellationToken token)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         using var command = connection.CreateCommand();
@@ -57,24 +78,42 @@ public sealed class TransactionLogReader : ITransactionLogReader
             throw new InvalidDataException("The backup belongs to a different database family.");
         if (useBackupPages && (fork == null || !fork.Equals(header["RecoveryForkID"]) || !fork.Equals(header["FirstRecoveryForkID"])))
             throw new InvalidDataException("Current page reconstruction requires a backup on the connected database’s recovery fork.");
+        var range = new BackupRange(path, Convert.ToDecimal(header["FirstLSN"]), Convert.ToDecimal(header["LastLSN"]),
+            (Guid)header["FirstRecoveryForkID"], (Guid)header["RecoveryForkID"]);
         if (header["IsDamaged"] is true || await header.ReadAsync(token).ConfigureAwait(false))
             throw new InvalidDataException("Select an undamaged file containing a single log backup set.");
+        return range;
     }
 
     internal static async Task<IReadOnlyList<LogRecord>> ReadSampleAsync(SqlConnection connection,
         SqlTransaction? transaction, int limit, bool insertsOnly, CancellationToken cancellationToken,
-        string? backupPath = null, LogFilter? filter = null, bool useVss = false, bool useBackupPages = false)
+        string[]? paths = null, LogFilter? filter = null, bool useVss = false, bool useBackupPages = false)
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         filter ??= new();
         // fn_dump_dblog has 64 device arguments. Use one parameterized disk file.
         string source = "sys.fn_dblog(NULL, NULL)";
-        if (backupPath != null)
+        bool live = paths == null || paths.Length == 0;
+        if (paths is { Length: > 0 })
         {
-            source = "sys.fn_dump_dblog(NULL, NULL, N'DISK', 1, @path, " +
-                string.Join(", ", Enumerable.Repeat("DEFAULT", 63)) + ")";
-            command.Parameters.Add("@path", SqlDbType.NVarChar, -1).Value = backupPath;
+            // Project only the needed fields. Apply window functions, filters and TOP once
+            // across the chain so transaction and physical page history span files.
+            const string fields = """
+                [Current LSN], [Transaction ID], [Operation], [Context], [AllocUnitName],
+                [Page ID], [Slot ID], [Log Record Length], [AllocUnitId], [RowLog Contents 0],
+                [RowLog Contents 1], [Offset in Row], [Modify Size], [Log Record], [Begin Time],
+                [Transaction SID], [Flag Bits]
+                """;
+            string defaults = string.Join(", ", Enumerable.Repeat("DEFAULT", 63));
+            var scans = new List<string>();
+            foreach (string path in paths)
+            {
+                string parameter = $"@path{scans.Count}";
+                command.Parameters.Add(parameter, SqlDbType.NVarChar, -1).Value = path;
+                scans.Add($"SELECT {fields} FROM sys.fn_dump_dblog(NULL, NULL, N'DISK', 1, {parameter}, {defaults})");
+            }
+            source = "(" + string.Join(" UNION ALL ", scans) + ") AS chain";
         }
         // A backup can end before the transaction does. Only infer Open from a live BEGIN.
         command.CommandText = $"""
@@ -144,7 +183,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
             ORDER BY [Current LSN] DESC;
             """;
         command.Parameters.Add("@limit", SqlDbType.Int).Value = limit;
-        command.Parameters.Add("@live", SqlDbType.Bit).Value = backupPath == null;
+        command.Parameters.Add("@live", SqlDbType.Bit).Value = live;
         command.Parameters.Add("@operation", SqlDbType.NVarChar, -1).Value = insertsOnly ? "LOP_INSERT_ROWS" : filter.Operation;
         command.Parameters.Add("@table", SqlDbType.NVarChar, -1).Value = filter.Table;
         command.Parameters.Add("@tx", SqlDbType.NVarChar, -1).Value = filter.TransactionId;
@@ -153,7 +192,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
         command.Parameters.Add("@from", SqlDbType.DateTime2).Value = (object?)filter.From ?? DBNull.Value;
         command.Parameters.Add("@until", SqlDbType.DateTime2).Value = (object?)filter.Until ?? DBNull.Value;
         // Finding the newest LSNs can require scanning the entire backup.
-        command.CommandTimeout = limit > 10000 || backupPath != null ? 600 : 120;
+        command.CommandTimeout = limit > 10000 || !live ? 600 : 120;
 
         var media = new LogMedia();
         var rows = new List<LogRecord>(limit);
@@ -191,14 +230,17 @@ public sealed class TransactionLogReader : ITransactionLogReader
         await reader.CloseAsync().ConfigureAwait(false);
         rows.Reverse();
         media.LimitToReferencedRows(rows);
-        if (media.Lsns.Any() && (backupPath != null || useVss))
+        if (media.Lsns.Any() && (!live || useVss))
         {
-            if (backupPath != null)
+            if (paths is { Length: > 0 })
             {
                 try
                 {
-                    if (Path.IsPathFullyQualified(backupPath) && File.Exists(backupPath))
-                        media.ReadBackup(backupPath, cancellationToken);
+                    foreach (string backupPath in paths)
+                    {
+                        if (Path.IsPathFullyQualified(backupPath) && File.Exists(backupPath))
+                            media.ReadBackup(backupPath, cancellationToken);
+                    }
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
@@ -280,7 +322,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
                 AllocationUnit = string.IsNullOrWhiteSpace(r.AllocationUnit) ? tables.GetValueOrDefault(id) : r.AllocationUnit
             } : r).ToArray();
         // Only exact physical page LSN matches can anchor backup replay. Never use SELECT here for backups.
-        if (!insertsOnly && backupPath == null)
+        if (!insertsOnly && live)
             await CurrentRowReader.AttachAsync(connection, transaction, sample, cancellationToken).ConfigureAwait(false);
         else if (!insertsOnly && useBackupPages)
             await DbccPageReader.AttachAsync(connection, transaction, sample,

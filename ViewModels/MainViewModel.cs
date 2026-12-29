@@ -173,14 +173,14 @@ public partial class MainViewModel : ObservableObject
         Commands = new(Array.Empty<LogCommand>());
         Ddl = new(Array.Empty<DdlOperation>());
         ShowAll();
-        string? path = UseBackup ? BackupPath.Trim() : null;
-        string source = path == null ? "Live log" : "Log backup";
-        Status = path == null ? "Reading transaction log…" : "Reading log backup…";
+        var paths = UseBackup ? BackupPath.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) : null;
+        string source = paths == null ? "Live log" : paths.Length == 1 ? "Log backup" : $"{paths.Length} log backups";
+        Status = paths == null ? "Reading transaction log…" : "Reading log backup…";
         try
         {
             var result = await reader.ReadAsync(Server, Database, limit, TrustServerCertificate, token,
-                backupPath: path, filter: filter, useVss: path == null && UseVss,
-                useBackupPages: path != null && UseBackupPages);
+                backupPaths: paths, filter: filter, useVss: paths == null && UseVss,
+                useBackupPages: paths != null && UseBackupPages);
             token.ThrowIfCancellationRequested();
             var (decoded, groups, operations) = await Task.Run(() =>
             {

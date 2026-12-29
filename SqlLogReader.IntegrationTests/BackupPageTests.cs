@@ -80,6 +80,22 @@ public partial class ProcedureTests
             Version(Assert.Single(await Read(second)));
             Rejected(Assert.Single(await Read(first)));
 
+            async Task<LogRecord[]> Chain(string[] files, bool pages = false, int limit = 1000)
+            {
+                var rows = await new TransactionLogReader().ReadAsync("localhost", "SqlLogReaderDemo",
+                    limit, true, default, backupPaths: files, filter: new(Table: name, TransactionStatus: "Committed"),
+                    useBackupPages: pages);
+                Assert.DoesNotContain(rows, r => r.Operation == "LOP_INSERT_ROWS");
+                return RowDecoder.DecodeSample(rows);
+            }
+            var joined = await Chain([second, first], true);
+            Assert.Equal(2, joined.Length);
+            Basket(joined[0], "", "test123", 2);
+            Version(joined[1]);
+            Assert.Equal(joined[1].Lsn, Assert.Single(await Chain([first, second], limit: 1)).Lsn);
+            Assert.Contains("duplicate", (await Assert.ThrowsAsync<InvalidDataException>(
+                () => Chain([first, first]))).Message);
+
             await Execute($"UPDATE {table} SET Basket='test123' WHERE TransactionRef=6136494");
             await Execute($"UPDATE {table} SET OrderActionRef=1 WHERE TransactionRef=6136494");
             string both = await Backup("Both");
@@ -107,15 +123,31 @@ public partial class ProcedureTests
             Assert.Equal(4, next.Length);
             Basket(next[0], "", "test123");
             Basket(next[3], "test123", "later");
-            await Execute($"DELETE FROM {table} WHERE TransactionRef=6136494");
+            var third = await Backup("Boundary", true);
+            // Delete both before a background ghost cleanup can interrupt the page history.
+            await Execute($"DELETE FROM {table} WHERE TransactionRef IN (6136494, 2)");
             Assert.All(await Read(later), Rejected);
-            var deleted = await Read(await Backup("Deleted"));
-            Assert.Equal(5, deleted.Length);
+            string final = await Backup("Deleted");
+            Assert.Contains("Missing", (await Assert.ThrowsAsync<InvalidDataException>(
+                () => Chain([first, final]))).Message);
+            var deleted = (await Chain([third, final])).Where(r => r.SlotId == next[0].SlotId).ToArray();
+            Assert.Equal(4, deleted.Length);
             Basket(deleted[0], "", "test123");
             Version(deleted[1]);
-            Basket(deleted[3], "test123", "later");
-            Assert.StartsWith("DELETE FROM", deleted[4].CommandSql);
-            Assert.Contains("INSERT INTO", deleted[4].UndoSql);
+            Basket(deleted[2], "test123", "later");
+            Assert.StartsWith("DELETE FROM", deleted[3].CommandSql);
+            Assert.Contains("INSERT INTO", deleted[3].UndoSql);
+
+            // A later DELETE supplies the reverse baseline across file boundaries.
+            var history = await Chain([final, second, third, first]);
+            var target = history.Where(r => r.SlotId == joined[0].SlotId && r.PageId == joined[0].PageId).ToArray();
+            Assert.Equal(4, target.Length);
+            Assert.All(target, r => Assert.False(r.FromDbccPage));
+            Basket(target[0], "", "test123", 2);
+            Version(target[1]);
+            Basket(target[2], "test123", "other", 2);
+            Assert.StartsWith("DELETE FROM", target[3].CommandSql);
+            Assert.Contains("N'other'", target[3].UndoSql);
         }
         finally
         {

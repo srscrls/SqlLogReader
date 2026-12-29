@@ -10,9 +10,9 @@ public partial class MainWindow : Window
 {
     private void BrowseBackup(object sender, RoutedEventArgs e)
     {
-        var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "Transaction log backups (*.trn)|*.trn|All files (*.*)|*.*" };
+        var dialog = new Microsoft.Win32.OpenFileDialog { Multiselect = true, Filter = "Transaction log backups (*.trn)|*.trn|All files (*.*)|*.*" };
         if (dialog.ShowDialog(this) == true)
-            ((MainViewModel)DataContext).BackupPath = dialog.FileName;
+            ((MainViewModel)DataContext).BackupPath = string.Join(Environment.NewLine, dialog.FileNames);
     }
 
     private CommandDetailsWindow? details;
