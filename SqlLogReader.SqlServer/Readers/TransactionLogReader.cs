@@ -85,6 +85,41 @@ public sealed class TransactionLogReader : ITransactionLogReader
         return range;
     }
 
+    // Class 27 links a foreign key to its referenced unique index. Only consult
+    // surviving keys that predate the drop, and verify their column IDs during replay.
+    private static async Task AttachReferencedKeysAsync(SqlConnection connection, SqlTransaction? transaction,
+        List<LogRecord> rows, CancellationToken token)
+    {
+        var links = rows.Select((row, index) => (row, index)).Where(x =>
+            x.row.Catalog == "syssingleobjrefs" && x.row.Operation == "LOP_DELETE_ROWS" &&
+            x.row.Image is [16, 0, 25, 0, 27, ..] and { Length: 28 }).Select(x =>
+            (x.index, Id: BitConverter.ToInt32(x.row.Image!, 13), Key: BitConverter.ToInt32(x.row.Image!, 17))).ToArray();
+        if (links.Length == 0) return;
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            SELECT t.object_id, i.index_id, SCHEMA_NAME(t.schema_id), t.name, t.modify_date, c.column_id, c.name
+            FROM sys.tables t
+            JOIN sys.indexes i ON t.object_id=i.object_id AND i.is_unique=1 AND i.is_disabled=0
+            JOIN sys.index_columns k ON k.object_id=i.object_id AND k.index_id=i.index_id AND k.key_ordinal>0
+            JOIN sys.columns c ON c.object_id=t.object_id AND c.column_id=k.column_id
+            WHERE t.object_id IN (SELECT TRY_CONVERT(int,value) FROM STRING_SPLIT(@ids, ','))
+            """;
+        command.Parameters.Add("@ids", SqlDbType.NVarChar, -1).Value = string.Join(",", links.Select(x => x.Id).Distinct());
+        var keys = new Dictionary<(int, int), (string Schema, string Table, DateTime Modified, Dictionary<int, string> Columns)>();
+        await using var reader = await command.ExecuteReaderAsync(token).ConfigureAwait(false);
+        while (await reader.ReadAsync(token).ConfigureAwait(false))
+        {
+            var id = (reader.GetInt32(0), reader.GetInt32(1));
+            if (!keys.TryGetValue(id, out var key))
+                keys[id] = key = (reader.GetString(2), reader.GetString(3), reader.GetDateTime(4), new());
+            key.Columns.Add(reader.GetInt32(5), reader.GetString(6));
+        }
+        foreach (var link in links)
+            if (keys.TryGetValue((link.Id, link.Key), out var key) && key.Modified <= rows[link.index].BeginTime)
+                rows[link.index] = rows[link.index] with { ReferencedKey = new(key.Schema, key.Table, key.Columns) };
+    }
+
     internal static async Task<IReadOnlyList<LogRecord>> ReadSampleAsync(SqlConnection connection,
         SqlTransaction? transaction, int limit, bool insertsOnly, CancellationToken cancellationToken,
         string[]? paths = null, LogFilter? filter = null, bool useVss = false, bool useBackupPages = false)
@@ -171,7 +206,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
                     ON a.container_id = CASE WHEN a.type = 2 THEN p.partition_id ELSE p.hobt_id END
                 WHERE p.index_id = 1 AND p.object_id IN (OBJECT_ID('sys.sysobjvalues'), OBJECT_ID('sys.sysschobjs'),
                     OBJECT_ID('sys.syscolpars'), OBJECT_ID('sys.sysrowsets'), OBJECT_ID('sys.sysallocunits'),
-                    OBJECT_ID('sys.sysrscols'), OBJECT_ID('sys.sysidxstats'), OBJECT_ID('sys.sysiscols'))
+                    OBJECT_ID('sys.syssingleobjrefs'), OBJECT_ID('sys.sysrscols'), OBJECT_ID('sys.sysidxstats'), OBJECT_ID('sys.sysiscols'))
             ) cat ON cat.allocation_unit_id = h.AllocUnitId
             WHERE (@operation = N'' OR [Operation] = @operation OR (@operation = 'DDL' AND cat.Catalog IS NOT NULL) OR
                    (@operation = N'UPDATE' AND [Operation] IN ('LOP_MODIFY_ROW','LOP_MODIFY_COLUMNS')))
@@ -233,6 +268,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
         }
         await reader.CloseAsync().ConfigureAwait(false);
         rows.Reverse();
+        await AttachReferencedKeysAsync(connection, transaction, rows, cancellationToken).ConfigureAwait(false);
         media.LimitToReferencedRows(rows);
         if (media.Lsns.Any() && (!live || useVss))
         {

@@ -1,5 +1,7 @@
 namespace SqlLogReader.Core.Models;
 
+public sealed record ReferencedKey(string Schema, string Table, IReadOnlyDictionary<int, string> Columns);
+
 public sealed record LogRecord(string Lsn, string? TransactionId, string? Operation,
     string? Context, string? AllocationUnit, string? PageId, string? SlotId, string? Length)
 {
@@ -10,6 +12,7 @@ public sealed record LogRecord(string Lsn, string? TransactionId, string? Operat
     public string? TableName { get; init; }
     public int? IndexId { get; init; }
     public string? IndexName { get; init; }
+    public ReferencedKey? ReferencedKey { get; init; }
     public bool FilteredHistory { get; init; }
     public string? Catalog { get; init; }
     public string? ObjectSchema { get; init; }

@@ -1,13 +1,12 @@
 using System.Buffers.Binary;
 using System.Text;
-using System.Text.RegularExpressions;
 using SqlLogReader.Core.Models;
 
 namespace SqlLogReader.Engine;
 
 // Uncompressed SQL Server 2025 catalogue records. Use a single DROP transaction:
 // deleted syscolpars rows include finalized default IDs and identity properties.
-internal sealed record HistoricalTables(IReadOnlyList<LogRecord> Rows, Dictionary<string, HistoricalTables.Schema> Tables)
+internal sealed partial record HistoricalTables(IReadOnlyList<LogRecord> Rows, Dictionary<string, HistoricalTables.Schema> Tables)
 {
     internal sealed record Index(long Allocation, int Id, string Name);
     internal sealed record Schema(string Sql, string Name, ColumnLayout[] Columns, Index[] Indexes,
@@ -104,7 +103,7 @@ internal sealed record HistoricalTables(IReadOnlyList<LogRecord> Rows, Dictionar
                     Within(r.Lsn, create?.Lsn, drop.Lsn) && r.Catalog is "syscolpars" or "sysidxstats" or "sysiscols" &&
                     I(r.Image!, 4) == id)) continue;
                 var metadata = deletes[drop.TransactionId].ToLookup(r => r.Catalog!, r => r.Image!);
-                var schema = Read(drop, metadata, create);
+                var schema = Read(drop, metadata, create, deletes, catalog);
                 tables[drop.Lsn] = schema;
                 if (create != null && schema.Start != null) tables[create.Lsn] = schema;
                 output ??= rows.ToArray();
@@ -128,19 +127,21 @@ internal sealed record HistoricalTables(IReadOnlyList<LogRecord> Rows, Dictionar
         return new(output ?? rows, tables);
     }
 
-    private static Schema Read(LogRecord drop, ILookup<string, byte[]> m, LogRecord? create)
+    private static Schema Read(LogRecord drop, ILookup<string, byte[]> m, LogRecord? create,
+        ILookup<string?, LogRecord> deletes, LogRecord[] catalog)
     {
         int id = I(drop.Image!, 4);
         string table = Q(drop.ObjectSchema!) + "." + Q(Name(drop.Image!, 52));
-        // Do not present omitted child constraints (CHECK, FK, etc.) as a full schema.
-        foreach (var child in m["sysschobjs"].Where(b => b.Length > 56 && I(b, 19) == id))
-            Check(Encoding.ASCII.GetString(child, 17, 2) is "PK" or "UQ" or "D ");
+        var children = m["sysschobjs"].Where(b => b.Length > 56 && I(b, 19) == id).ToArray();
+        foreach (var child in children)
+            Check(Encoding.ASCII.GetString(child, 17, 2) is "PK" or "UQ" or "D " or "F " or "C ");
         var sets = m["sysrowsets"].Where(b => b.Length >= 62 && S(b, 2) == 57 && b[12] == 1 &&
             I(b, 13) == id).OrderBy(b => I(b, 17)).ToArray();
         Check(sets.Length > 0 && I(sets[0], 17) is 0 or 1);
         var partition = L(sets[0], 4);
         var physical = m["sysrscols"].Where(b => b.Length >= 62 && S(b, 2) == 58 && L(b, 4) == partition)
-            .ToDictionary(b => I(b, 16));
+            // Partition column IDs follow the table, leaf ordinals follow clustered key order.
+            .ToDictionary(b => I(b, 12));
         var columns = m["syscolpars"].Where(b => b.Length >= 55 && S(b, 2) == 45 && I(b, 4) == id)
             .OrderBy(b => I(b, 10)).ToArray();
         Check(columns.Length > 0 && columns.Length == physical.Count && columns.Length == S(sets[0], 41));
@@ -166,7 +167,7 @@ internal sealed record HistoricalTables(IReadOnlyList<LogRecord> Rows, Dictionar
             string name = Name(info, 43);
             indexes.Add(new(L(alloc, 4), index, name));
             var parts = m["sysiscols"].Where(b => b.Length >= 32 && S(b, 2) == 28 &&
-                I(b, 4) == id && I(b, 8) == index).OrderBy(b => I(b, 12)).ToArray();
+                I(b, 4) == id && I(b, 8) == index).OrderBy(b => I(b, 24)).ToArray();
             int flags = info[12];
             Check(flags is not (43 or 75) || m["sysschobjs"].Any(b => b.Length > 56 && I(b, 19) == id &&
                 Encoding.ASCII.GetString(b, 17, 2) == (flags == 43 ? "PK" : "UQ") && Name(b, 52) == name));
@@ -175,7 +176,7 @@ internal sealed record HistoricalTables(IReadOnlyList<LogRecord> Rows, Dictionar
             foreach (var p in parts)
             {
                 int ordinal = I(p, 20);
-                Check(names.ContainsKey(ordinal) && I(p, 16) is 3 or 7 && I(p, 12) == fields.Count + 1);
+                Check(names.ContainsKey(ordinal) && I(p, 16) is 3 or 7 && I(p, 24) == fields.Count + 1);
                 fields.Add(names[ordinal] + (p[16] == 7 ? " DESC" : " ASC"));
                 if (flags == 43) keys.Add(ordinal, fields.Count);
             }
@@ -198,7 +199,7 @@ internal sealed record HistoricalTables(IReadOnlyList<LogRecord> Rows, Dictionar
             Check(ordinal == layout.Count + 1 && physical.ContainsKey(ordinal) && I(b, 15) == b[14] &&
                 (I(b, 27) & ~7) == 0);
             var p = physical[ordinal];
-            Check(p[28] == b[14] && S(p, 48) == ordinal);
+            Check(p[28] == b[14] && S(p, 48) == I(p, 16) && S(p, 48) >= 1 && S(p, 48) <= columns.Length);
             string type = b[14] switch
             {
                 48 => "tinyint", 52 => "smallint", 56 => "int", 127 => "bigint", 104 => "bit",
@@ -237,15 +238,20 @@ internal sealed record HistoricalTables(IReadOnlyList<LogRecord> Rows, Dictionar
                 int defaultId = I(b, 37);
                 var obj = m["sysschobjs"].Single(x => x.Length > 56 && I(x, 4) == defaultId &&
                     x[17] == 'D' && I(x, 19) == id && I(x, 24) == ordinal);
-                var value = m["sysobjvalues"].Single(x => x.Length > 32 && x[4] == 1 && I(x, 5) == defaultId);
-                Check(S(value, 22) == 32 && S(value, 24) == value.Length && value.Skip(32).All(c => c < 128));
-                string expression = Encoding.ASCII.GetString(value, 32, value.Length - 32);
-                Check(Regex.IsMatch(expression, @"\A\(+(-?\d+(\.\d+)?|N?'([^']|'')*')\)+\z",
-                    RegexOptions.NonBacktracking));
-                spec += $" CONSTRAINT {Q(Name(obj, 52))} DEFAULT {expression}";
+                spec += $" CONSTRAINT {Q(Name(obj, 52))} DEFAULT {Expression(m, obj, drop.DatabaseCodePage)}";
             }
+            foreach (var constraint in children.Where(c => c[17] == 'C' && I(c, 24) == ordinal))
+                spec += " " + CheckClause(m, constraint, drop.DatabaseCodePage);
             lines.Add($"{names[ordinal]} {spec}");
         }
+        foreach (var constraint in children.Where(c => c[17] == 'C'))
+        {
+            int column = I(constraint, 24);
+            Check(column == 0 || names.ContainsKey(column));
+            if (column == 0) definitions.Add(CheckClause(m, constraint, drop.DatabaseCodePage));
+        }
+        foreach (var foreign in children.Where(c => c[17] == 'F'))
+            definitions.Add(ForeignKey(drop, foreign, names, deletes, catalog));
         string sql = $"CREATE TABLE {table} (\n    {string.Join(",\n    ", lines.Concat(definitions))}\n);";
         return new(sql, table, layout.ToArray(), indexes.ToArray(), L(sets[0], 31),
             create?.Lsn, drop);

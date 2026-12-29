@@ -64,4 +64,35 @@ public class HistoricalTableTests
         Assert.Empty(LogCommand.Group(RowDecoder.DecodeSample(rows)));
         Assert.All(DdlDecoder.Decode(rows), o => Assert.Null(o.Undo));
     }
+
+    [Theory]
+    [InlineData("C", "([Id]>(0) AND [Id]<(100))", true)]
+    [InlineData("D", "((abs((-2)))+(3))", true)]
+    [InlineData("D", "(1); SELECT (2)", false)]
+    [InlineData("C", "([Id] > )", false)]
+    [InlineData("C", "([Id]>(1)); SELECT (1)", false)]
+    public void ValidatesCompleteInlineConstraintExpressions(string kind, string expression, bool valid)
+    {
+        var rows = Heap();
+        var table = rows[^1];
+        var obj = table.Image!.ToArray();
+        obj.AsSpan(4, 4).CopyTo(obj.AsSpan(19));
+        obj[4] = 12;
+        obj[17] = (byte)kind[0];
+        obj[24] = 1;
+        obj[56] = (byte)'K';
+        if (kind == "D") obj.AsSpan(4, 4).CopyTo(rows[^2].Image!.AsSpan(37));
+        var value = Convert.FromHexString("3000110001000000000000000000000000060040020020000000380102000000")
+            .Concat(System.Text.Encoding.ASCII.GetBytes(expression)).ToArray();
+        value[24] = (byte)value.Length;
+        obj.AsSpan(4, 4).CopyTo(value.AsSpan(5));
+        var input = rows[..^1].Concat(new[] {
+            table with { Lsn = "71", Image = obj },
+            table with { Lsn = "72", Catalog = "sysobjvalues", Image = value },
+            table with { DatabaseCodePage = 1252 }
+        });
+        var drop = Assert.Single(DdlDecoder.Decode(input), o => o.Action == "DROP");
+        if (valid) Assert.Contains($"CONSTRAINT [K] {(kind == "C" ? "CHECK" : "DEFAULT")} {expression}", drop.Undo);
+        else Assert.Null(drop.Undo);
+    }
 }

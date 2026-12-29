@@ -5,6 +5,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Microsoft.SqlServer.TransactSql.ScriptDom" Version="180.154.0" />
     <ProjectReference Include="../SqlLogReader.Core/SqlLogReader.Core.csproj" />
   </ItemGroup>
 </Project>

@@ -120,7 +120,7 @@ public static class DdlDecoder
 
     private static string? AsAlter(string? text) => text == null ? null : "ALTER" + text.TrimStart()[6..];
 
-    private static string? ReadText(ReadOnlySpan<byte> bytes, int format, int? page)
+    internal static string? ReadText(ReadOnlySpan<byte> bytes, int format, int? page)
     {
         try
         {
