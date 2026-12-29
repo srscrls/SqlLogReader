@@ -132,6 +132,10 @@
                 <Button Content="Read log" Command="{Binding ReadCommand}" Padding="16,5" Background="#15588A" Foreground="White"/>
                 <Button Content="Cancel" Command="{Binding ReadCancelCommand}" Padding="10,5" Margin="6,0,14,0"/>
                 <CheckBox Content="Trust server certificate" VerticalAlignment="Center" IsChecked="{Binding TrustServerCertificate}"/>
+                <CheckBox Content="Use current database pages for missing rows" IsChecked="{Binding UseBackupPages}"
+                          Visibility="{Binding UseBackup, Converter={StaticResource VisibleIf}}"
+                          Margin="14,0,0,0" VerticalAlignment="Center"
+                          ToolTip="Requires DBCC PAGE permission. Only pages matching the backup’s last logged page LSN are used."/>
                 <CheckBox Content="Use VSS for large log records" IsChecked="{Binding UseVss}"
                           Margin="14,0,0,0" VerticalAlignment="Center"
                           ToolTip="Local SQL Server only. Requests administrator access to temporarily snapshot the log volume for large procedure or MAX text records." >

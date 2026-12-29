@@ -9,7 +9,7 @@ namespace SqlLogReader.SqlServer.Readers;
 internal static class DbccPageReader
 {
     public static async Task AttachAsync(SqlConnection connection, SqlTransaction? transaction,
-        LogRecord[] rows, IEnumerable<List<int>> runs, CancellationToken token)
+        LogRecord[] rows, IEnumerable<List<int>> runs, CancellationToken token, bool backup = false)
     {
         var latest = rows.Where(r => r.PageSequence == 1 && r.PageId != null)
             .ToDictionary(r => r.PageId!, r => r.Lsn);
@@ -69,7 +69,9 @@ internal static class DbccPageReader
                     !long.TryParse(header.GetValueOrDefault("Metadata: AllocUnitId"), out long allocation))
                     throw new InvalidDataException("DBCC PAGE returned an unsupported page header.");
                 if (header.GetValueOrDefault("m_lsn") != expected)
-                    throw new InvalidDataException("The page changed since the log sample. Refresh the live log.");
+                    throw new InvalidDataException(backup
+                        ? "Current page LSN differs from the backup. Later page changes may be missing. Cannot verify the row."
+                        : "The page changed since the log sample. Refresh the live log.");
                 foreach (var run in group)
                 {
                     var row = rows[run[0]];

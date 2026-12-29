@@ -10,7 +10,7 @@ public sealed class TransactionLogReader : ITransactionLogReader
 {
     public async Task<IReadOnlyList<LogRecord>> ReadAsync(string server, string database,
         int limit, bool trustServerCertificate, CancellationToken cancellationToken, bool insertsOnly = false,
-        string? backupPath = null, LogFilter? filter = null, bool useVss = false)
+        string? backupPath = null, LogFilter? filter = null, bool useVss = false, bool useBackupPages = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(server);
         ArgumentException.ThrowIfNullOrWhiteSpace(database);
@@ -30,17 +30,23 @@ public sealed class TransactionLogReader : ITransactionLogReader
         await using var connection = new SqlConnection(settings.ConnectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         if (backupPath != null)
-            await ValidateBackupAsync(connection, backupPath, cancellationToken).ConfigureAwait(false);
-        return await ReadSampleAsync(connection, null, limit, insertsOnly, cancellationToken, backupPath, filter, useVss).ConfigureAwait(false);
+            await ValidateBackupAsync(connection, backupPath, useBackupPages, cancellationToken).ConfigureAwait(false);
+        return await ReadSampleAsync(connection, null, limit, insertsOnly, cancellationToken, backupPath, filter, useVss, useBackupPages).ConfigureAwait(false);
     }
 
-    private static async Task ValidateBackupAsync(SqlConnection connection, string path, CancellationToken token)
+    private static async Task ValidateBackupAsync(SqlConnection connection, string path, bool useBackupPages, CancellationToken token)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT family_guid FROM sys.database_recovery_status WHERE database_id = DB_ID()";
         if (await command.ExecuteScalarAsync(token).ConfigureAwait(false) is not Guid family)
             throw new InvalidDataException("Cannot verify the selected database's backup family.");
+        Guid? fork = null;
+        if (useBackupPages)
+        {
+            command.CommandText = "SELECT recovery_fork_guid FROM sys.database_recovery_status WHERE database_id = DB_ID()";
+            fork = await command.ExecuteScalarAsync(token).ConfigureAwait(false) as Guid?;
+        }
         command.CommandText = "RESTORE HEADERONLY FROM DISK = @path";
         command.Parameters.Add("@path", SqlDbType.NVarChar, -1).Value = path;
         await using var header = await command.ExecuteReaderAsync(token).ConfigureAwait(false);
@@ -49,13 +55,15 @@ public sealed class TransactionLogReader : ITransactionLogReader
             throw new InvalidDataException("Select a transaction log backup (.trn).");
         if (!family.Equals(header["FamilyGUID"]))
             throw new InvalidDataException("The backup belongs to a different database family.");
+        if (useBackupPages && (fork == null || !fork.Equals(header["RecoveryForkID"]) || !fork.Equals(header["FirstRecoveryForkID"])))
+            throw new InvalidDataException("Current page reconstruction requires a backup on the connected database’s recovery fork.");
         if (header["IsDamaged"] is true || await header.ReadAsync(token).ConfigureAwait(false))
             throw new InvalidDataException("Select an undamaged file containing a single log backup set.");
     }
 
     internal static async Task<IReadOnlyList<LogRecord>> ReadSampleAsync(SqlConnection connection,
         SqlTransaction? transaction, int limit, bool insertsOnly, CancellationToken cancellationToken,
-        string? backupPath = null, LogFilter? filter = null, bool useVss = false)
+        string? backupPath = null, LogFilter? filter = null, bool useVss = false, bool useBackupPages = false)
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
@@ -271,9 +279,13 @@ public sealed class TransactionLogReader : ITransactionLogReader
                 Columns = columns, QualifiedTable = tables.GetValueOrDefault(id),
                 AllocationUnit = string.IsNullOrWhiteSpace(r.AllocationUnit) ? tables.GetValueOrDefault(id) : r.AllocationUnit
             } : r).ToArray();
-        // Today's table contents cannot establish the state at the backup boundary.
+        // Only exact physical page LSN matches can anchor backup replay. Never use SELECT here for backups.
         if (!insertsOnly && backupPath == null)
             await CurrentRowReader.AttachAsync(connection, transaction, sample, cancellationToken).ConfigureAwait(false);
+        else if (!insertsOnly && useBackupPages)
+            await DbccPageReader.AttachAsync(connection, transaction, sample,
+                UpdateHistory.MissingInserts(sample).Where(run => sample[run[0]].QualifiedTable != null),
+                cancellationToken, backup: true).ConfigureAwait(false);
         return sample;
     }
 }
