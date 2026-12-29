@@ -10,14 +10,16 @@ internal static class CurrentRowReader
     public static async Task AttachAsync(SqlConnection connection, SqlTransaction? transaction,
         LogRecord[] rows, CancellationToken token)
     {
-        var candidates = UpdateHistory.MissingInserts(rows).Select(run => run[0])
-            .Where(i => rows[i].QualifiedTable != null).GroupBy(i => rows[i].AllocationId);
+        var runs = UpdateHistory.MissingInserts(rows).Where(run => rows[run[0]].QualifiedTable != null).ToArray();
+        if (runs.Length == 0) return;
+        var candidates = runs.Select(run => run[0]).GroupBy(i => rows[i].AllocationId);
         var images = new Dictionary<int, byte[]>();
         foreach (var group in candidates)
         {
             var first = rows[group.First()];
             var columns = first.Columns!;
-            if (columns.Any(c => c.Size <= 0 || (!c.Variable() && c.Width() != c.Size))) continue;
+            if (columns.Any(c => c.Size <= 0 || c.IsComputed || c.Generated() ||
+                c.Storage?.ColumnCount > columns.Count || (!c.Variable() && c.Width() != c.Size))) continue;
 
             var locations = new Dictionary<string, int>();
             foreach (int i in group)
@@ -50,6 +52,9 @@ internal static class CurrentRowReader
                 foreach (int i in group) images.Remove(i);
             }
         }
+        // Read each physical page once when SELECT cannot reproduce the row.
+        await DbccPageReader.AttachAsync(connection, transaction, rows,
+            runs.Where(run => !images.ContainsKey(run[0])), token).ConfigureAwait(false);
         if (images.Count == 0) return;
 
         // Reject pages touched during the lookup, or a truncated sample boundary.

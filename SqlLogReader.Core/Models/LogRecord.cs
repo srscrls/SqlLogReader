@@ -29,6 +29,8 @@ public sealed record LogRecord(string Lsn, string? TransactionId, string? Operat
         "LOP_MODIFY_COLUMNS" => ColumnChanges is { Count: > 0 },
         _ => false
     };
+    public string? CurrentImageError { get; init; }
+    public bool FromDbccPage { get; init; }
     public byte[]? CurrentImage { get; init; }
     public IReadOnlyList<ColumnLayout>? Columns { get; init; }
     public string? DecodeStatus { get; init; }
@@ -48,4 +50,9 @@ public sealed record DecodedValue(string Name, string Type, string? Before, stri
 public sealed record RowModification(int Offset, int Size, byte[] OldBytes, byte[] NewBytes, int? NewOffset = null);
 
 public sealed record ColumnLayout(int Ordinal, string Name, string Type, int Size, bool Nullable,
-    int? CodePage = null, bool IsIdentity = false, int PrimaryKeyOrdinal = 0, int Precision = 0, int Scale = 0);
+    int? CodePage = null, bool IsIdentity = false, int PrimaryKeyOrdinal = 0, int Precision = 0, int Scale = 0,
+    PhysicalColumn? Storage = null, bool IsComputed = false);
+
+// SQL Server numbers null bits and variable slots from 1. Negative offsets
+// identify variable slots. Counts include dropped and persisted columns.
+public sealed record PhysicalColumn(int Offset, int NullBit, int BitPosition, int ColumnCount, int VariableCount);

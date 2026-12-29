@@ -213,22 +213,36 @@ public sealed class TransactionLogReader : ITransactionLogReader
                    TYPE_NAME(c.system_type_id), c.max_length, c.is_nullable,
                    CONVERT(int, COLLATIONPROPERTY(c.collation_name, 'CodePage')), c.is_identity,
                    QUOTENAME(DB_NAME()) + N'.' + QUOTENAME(SCHEMA_NAME(t.schema_id)) + N'.' + QUOTENAME(t.name),
-                   CONVERT(int, COALESCE(k.key_ordinal, 0)), c.precision, c.scale
+                   CONVERT(int, COALESCE(k.key_ordinal, 0)), c.precision, c.scale,
+                   pc.leaf_offset, pc.leaf_null_bit, pc.leaf_bit_position, layout.slots, layout.variables, c.is_computed
             FROM sys.allocation_units a
             JOIN sys.partitions p ON p.hobt_id = a.container_id
             JOIN sys.tables t ON t.object_id = p.object_id
             JOIN sys.indexes i ON i.object_id = t.object_id AND i.index_id = p.index_id
             JOIN sys.columns c ON c.object_id = t.object_id
+            LEFT JOIN sys.computed_columns cc ON cc.object_id = c.object_id AND cc.column_id = c.column_id
+            LEFT JOIN sys.system_internals_partition_columns pc ON pc.partition_id = p.partition_id
+                AND pc.partition_column_id = c.column_id AND pc.is_dropped = 0
+            CROSS APPLY (
+                SELECT COUNT(*) AS slots, COUNT(CASE WHEN x.leaf_offset < 0 THEN 1 END) AS variables
+                FROM sys.system_internals_partition_columns x WHERE x.partition_id = p.partition_id
+            ) layout
             LEFT JOIN sys.indexes pk ON pk.object_id = t.object_id AND pk.is_primary_key = 1 AND pk.is_disabled = 0
             LEFT JOIN sys.index_columns k ON k.object_id = pk.object_id AND k.index_id = pk.index_id
                 AND k.column_id = c.column_id AND k.key_ordinal > 0
             WHERE a.type = 1 AND p.data_compression = 0 AND t.is_ms_shipped = 0
+              AND (c.is_computed = 0 OR cc.is_persisted = 1)
+              AND NOT EXISTS (SELECT 1 FROM sys.indexes pri
+                  JOIN sys.index_columns keycol ON pri.object_id = keycol.object_id AND pri.index_id = keycol.index_id
+                  JOIN sys.computed_columns generated ON generated.object_id = keycol.object_id
+                      AND generated.column_id = keycol.column_id
+                  WHERE pri.object_id = t.object_id AND pri.is_primary_key = 1 AND keycol.key_ordinal > 0)
               AND a.allocation_unit_id IN (SELECT TRY_CONVERT(bigint, value) FROM STRING_SPLIT(@ids, ','))
               AND (i.type = 0 OR (i.type = 1 AND i.is_unique = 1 AND NOT EXISTS (
                   SELECT 1 FROM sys.index_columns ic WHERE ic.object_id = i.object_id
                     AND ic.index_id = i.index_id AND ic.key_ordinal <> ic.column_id)))
               AND NOT EXISTS (SELECT 1 FROM sys.columns x WHERE x.object_id = t.object_id
-                  AND (x.is_computed = 1 OR x.is_sparse = 1 OR x.is_hidden = 1
+                  AND (x.is_sparse = 1 OR x.is_hidden = 1
                        OR x.encryption_type IS NOT NULL OR x.is_masked = 1))
             ORDER BY a.allocation_unit_id, c.column_id;
             """;
@@ -246,7 +260,9 @@ public sealed class TransactionLogReader : ITransactionLogReader
             }
             columns.Add(new(schema.GetInt32(1), schema.GetString(2),
                 schema.IsDBNull(3) ? "unknown" : schema.GetString(3), schema.GetInt16(4), schema.GetBoolean(5),
-                schema.IsDBNull(6) ? null : schema.GetInt32(6), schema.GetBoolean(7), schema.GetInt32(9), schema.GetByte(10), schema.GetByte(11)));
+                schema.IsDBNull(6) ? null : schema.GetInt32(6), schema.GetBoolean(7), schema.GetInt32(9), schema.GetByte(10), schema.GetByte(11),
+                schema.IsDBNull(12) ? null : new PhysicalColumn(schema.GetInt16(12), schema.GetInt16(13),
+                    schema.GetByte(14), schema.GetInt32(15), schema.GetInt32(16)), schema.GetBoolean(17)));
         }
         await schema.CloseAsync().ConfigureAwait(false);
         var sample = rows.Select(r => (r.Image != null || r.HasChanges) && r.AllocationId is long id && layouts.TryGetValue(id, out var columns)

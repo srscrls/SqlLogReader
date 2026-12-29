@@ -118,12 +118,22 @@ public static partial class RowDecoder
         var oldValues = Parse(before, columns, oldSql, out var previous, row, history, true);
         history?.ApplyReplacements();
         var newValues = Parse(after, columns, newSql, out var current, row, history, false);
+        var values = Compare(columns, previous, current);
+        // Keep the earlier physical image even when this statement has no
+        // writable change. Earlier transactions may depend on its version bytes.
+        var changed = columns.Where((_, i) => values[i].Changed).ToArray();
+        if (changed.Any(c => c.Generated()) && changed.All(c => c.Generated() || c.IsComputed))
+            return row with
+            {
+                DecodeStatus = "Rowversion only", Values = values, CommandSql = null, UndoSql = null,
+                Details = "Only the rowversion changed. No writable value changed. The assigned column cannot be inferred."
+            };
         return row with
         {
             DecodeStatus = "Decoded", Details = (deleted ? "Reconstructed from later DELETE\n" :
-                reverse ? "Reconstructed from current row\n" : "") +
+                reverse ? "Reconstructed from current row" + (row.FromDbccPage ? " (DBCC PAGE)\n" : "\n") : "") +
                 $"Before\n{oldValues}\nAfter\n{newValues}",
-            Values = Compare(columns, previous, current),
+            Values = values,
             CommandSql = oldSql.Update(table, newSql), UndoSql = newSql.Update(table, oldSql)
         };
     }

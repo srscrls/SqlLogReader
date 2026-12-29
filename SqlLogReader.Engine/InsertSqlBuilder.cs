@@ -12,10 +12,10 @@ internal sealed class InsertSqlBuilder
 
     public void Add(ColumnLayout column, string? value, ReadOnlySpan<byte> bytes)
     {
-        if (column.Generated())
+        if (column.Generated() || column.IsComputed)
         {
             if (column.PrimaryKeyOrdinal > 0)
-                throw new InvalidDataException("Cannot reconstruct a key containing a generated rowversion.");
+                throw new InvalidDataException("Cannot reconstruct a key containing a generated column.");
             return;
         }
         string name = "[" + column.Name.Replace("]", "]]") + "]";

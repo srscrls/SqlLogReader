@@ -23,7 +23,9 @@ public static partial class RowDecoder
             return SkipUpdate(record, "Missing or unsupported modification data.");
         if (record.IsUpdate)
             return SkipUpdate(record, record.Context is "LCX_HEAP" or "LCX_CLUSTERED"
-                ? "No usable row image. Try increasing the row limit to include an earlier INSERT."
+                ? record.CurrentImageError ?? (record.Columns == null
+                    ? "No supported row layout. Check metadata visibility, index type and compression."
+                    : "No usable row image. Include an earlier INSERT, a later DELETE or the latest changes to this page.")
                 : "Not a heap or clustered data row.");
         if (record.Operation is not ("LOP_INSERT_ROWS" or "LOP_DELETE_ROWS")) return record;
         bool deleting = record.Operation == "LOP_DELETE_ROWS";
@@ -70,39 +72,67 @@ public static partial class RowDecoder
             return BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(offset));
         }
 
-        Require(data.Length >= 7 && data[0] is 0x10 or 0x30 && data[1] == 0,
-            "Expected an ordinary uncompressed, unversioned primary record.");
+        var layout = columns[0].Storage;
+        bool versioned = data.Length > 0 && (data[0] & 0x40) != 0;
+        int dataEnd = data.Length - (versioned ? 14 : 0);
+        Require(dataEnd >= 7 && data[0] is 0x10 or 0x30 or 0x50 or 0x70 && data[1] == 0,
+            "Expected an ordinary uncompressed primary record.");
+        int count = layout?.ColumnCount ?? columns.Count;
         int fixedEnd = Word(2);
-        Require(fixedEnd >= 4 && Word(fixedEnd) == columns.Count, "Column count or header mismatch.");
+        Require(fixedEnd >= 4 && count >= columns.Count && Word(fixedEnd) == count, "Column count or header mismatch.");
         int bitmap = fixedEnd + 2;
-        int offsets = bitmap + (columns.Count + 7) / 8;
-        Require(offsets <= data.Length, "Truncated null bitmap.");
+        int offsets = bitmap + (count + 7) / 8;
+        Require(offsets <= dataEnd, "Truncated null bitmap.");
         int stored = 0;
-        if (data[0] == 0x30)
+        if ((data[0] & 0x20) != 0)
         {
             stored = Word(offsets);
             offsets += 2;
         }
         int start = offsets + stored * 2;
-        Require(start <= data.Length, "Truncated variable offset array.");
+        Require(start <= dataEnd, "Truncated variable offset array.");
+        int variableStart = start;
+        if (layout != null)
+        {
+            Require(stored <= layout.VariableCount, "Too many variable slots.");
+            int previous = start;
+            for (int j = 0; j < stored; j++)
+            {
+                int limit = Word(offsets + j * 2) & 0x7fff;
+                Require(previous <= limit && limit <= dataEnd, "Invalid physical offset array.");
+                previous = limit;
+            }
+            Require(previous == dataEnd, "Physical record length mismatch.");
+        }
         int position = 4, variable = 0, bits = 0, bitPosition = 0;
         var output = new StringBuilder();
         for (int i = 0; i < columns.Count; i++)
         {
             var col = columns[i];
-            Require(col.Ordinal == i + 1, "Non-contiguous column IDs.");
-            bool missing = (data[bitmap + i / 8] & (1 << (i % 8))) != 0;
+            var physical = col.Storage;
+            int nullIndex = physical == null ? i : physical.NullBit - 1;
+            Require(layout == null ? physical == null && col.Ordinal == i + 1 :
+                physical != null && physical.ColumnCount == count && nullIndex >= 0 && nullIndex < count,
+                "Incomplete physical column metadata.");
+            bool missing = (data[bitmap + nullIndex / 8] & (1 << (nullIndex % 8))) != 0;
             Require(!missing || col.Nullable, "Unexpected NULL in a required column.");
             string value = "NULL";
             if (col.Variable())
             {
+                if (physical != null)
+                {
+                    variable = -physical.Offset - 1;
+                    Require(variable >= 0 && variable < physical.VariableCount, "Invalid physical variable slot.");
+                    start = variable == 0 ? variableStart : variable >= stored ? dataEnd :
+                        Word(offsets + 2 * (variable - 1)) & 0x7fff;
+                }
                 bool maxValue = col.Size == -1;
                 // Trailing zero-byte values can omit offsets. The bitmap distinguishes NULL from empty.
                 int end = variable < stored ? Word(offsets + 2 * variable) : start;
                 variable++;
                 bool external = (end & 0x8000) != 0;
                 end &= 0x7fff;
-                Require(end >= start && end <= data.Length && (maxValue || (!external && col.Size > 0 && end - start <= col.Size)),
+                Require(end >= start && end <= dataEnd && (maxValue || (!external && col.Size > 0 && end - start <= col.Size)),
                     "Invalid variable offset or off-row value.");
                 Require(!missing || end == start, "Unexpected data for NULL column.");
                 ReadOnlySpan<byte> bytes = data.AsSpan(start, end - start);
@@ -132,7 +162,14 @@ public static partial class RowDecoder
                 int size = col.Width();
                 Require(size > 0, $"Unsupported type {col.Type} ({col.Name}).");
                 int offset = position, bit = 0;
-                if (col.Type == "bit")
+                if (physical != null)
+                {
+                    offset = physical.Offset;
+                    bit = physical.BitPosition;
+                    Require(offset >= 4 && offset <= fixedEnd - size && bit is >= 0 and <= 7,
+                        $"Invalid physical location for {col.Name}.");
+                }
+                else if (col.Type == "bit")
                 {
                     bit = bits++ % 8;
                     if (bit == 0) bitPosition = position++;
@@ -148,7 +185,7 @@ public static partial class RowDecoder
             values[i] = value;
             output.AppendLine($"{col.Name} ({col.Type}) = {value}");
         }
-        Require(position == fixedEnd && stored <= variable && start == data.Length,
+        Require(layout != null || (position == fixedEnd && stored <= variable && start == dataEnd),
             "Record length or column layout mismatch.");
         return output.ToString();
     }
